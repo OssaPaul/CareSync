@@ -1,0 +1,573 @@
+import React, { useEffect, useState } from 'react';
+import { FieldHelp } from '../components/help/FieldHelp';
+import { PatientWithPathologies } from '../hooks/useHouseholdContext';
+import { supabase } from '../lib/supabase';
+import { EpsAffiliationType, PathologyStatus } from '../types/caresync';
+
+interface PatientProfilePageProps {
+  userId: string | null;
+  selectedHouseholdId: string | null;
+  selectedPatient: PatientWithPathologies | null;
+  canManageConfig: boolean;
+  onRefreshAll: () => Promise<void>;
+  onRefreshPatients: () => Promise<void>;
+  forceNewPatient?: boolean;
+  onClearForceNewPatient?: () => void;
+}
+
+export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
+  userId,
+  selectedHouseholdId,
+  selectedPatient,
+  canManageConfig,
+  onRefreshAll,
+  onRefreshPatients,
+  forceNewPatient = false,
+  onClearForceNewPatient,
+}) => {
+  // Estado para crear un nuevo hogar si el usuario aún no tiene ninguno
+  const [householdName, setHouseholdName] = useState('');
+  const [creatingHousehold, setCreatingHousehold] = useState(false);
+
+  // Estado del formulario de paciente (nuevo o edición)
+  const [isNewPatientMode, setIsNewPatientMode] = useState<boolean>(!selectedPatient);
+  const [fullName, setFullName] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const [documentType, setDocumentType] = useState('CC');
+  const [documentNumber, setDocumentNumber] = useState('');
+  const [bloodType, setBloodType] = useState('');
+  const [epsName, setEpsName] = useState('');
+  const [epsAffiliationType, setEpsAffiliationType] =
+    useState<EpsAffiliationType>('cotizante');
+  const [cotizanteName, setCotizanteName] = useState('');
+  const [allergies, setAllergies] = useState('');
+  const [generalNotes, setGeneralNotes] = useState('');
+  const [savingPatient, setSavingPatient] = useState(false);
+
+  // Estado para agregar patología al paciente seleccionado
+  const [pathologyName, setPathologyName] = useState('');
+  const [pathologyStatus, setPathologyStatus] = useState<PathologyStatus>('activa');
+  const [diagnosedAt, setDiagnosedAt] = useState('');
+  const [pathologyNotes, setPathologyNotes] = useState('');
+  const [savingPathology, setSavingPathology] = useState(false);
+
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (forceNewPatient) {
+      setIsNewPatientMode(true);
+    } else if (selectedPatient) {
+      setIsNewPatientMode(false);
+    } else {
+      setIsNewPatientMode(true);
+    }
+  }, [forceNewPatient, selectedPatient]);
+
+  useEffect(() => {
+    if (!selectedPatient || isNewPatientMode) {
+      setFullName('');
+      setBirthDate('');
+      setDocumentType('CC');
+      setDocumentNumber('');
+      setBloodType('');
+      setEpsName('');
+      setEpsAffiliationType('cotizante');
+      setCotizanteName('');
+      setAllergies('');
+      setGeneralNotes('');
+      return;
+    }
+
+    setFullName(selectedPatient.full_name);
+    setBirthDate(selectedPatient.birth_date);
+    setDocumentType(selectedPatient.document_type ?? 'CC');
+    setDocumentNumber(selectedPatient.document_number ?? '');
+    setBloodType(selectedPatient.blood_type ?? '');
+    setEpsName(selectedPatient.eps_name);
+    setEpsAffiliationType(selectedPatient.eps_affiliation_type);
+    setCotizanteName(selectedPatient.cotizante_name ?? '');
+    setAllergies(selectedPatient.allergies ?? '');
+    setGeneralNotes(selectedPatient.general_notes ?? '');
+  }, [selectedPatient, isNewPatientMode]);
+
+  const handleCreateHousehold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userId || !householdName.trim()) return;
+
+    setCreatingHousehold(true);
+    setFeedback(null);
+
+    try {
+      const { data: householdData, error: hError } = await supabase
+        .from('households')
+        .insert({
+          name: householdName.trim(),
+          created_by: userId,
+        })
+        .select('id')
+        .single();
+
+      if (hError) throw new Error(hError.message);
+
+      const { error: mError } = await supabase.from('household_members').insert({
+        household_id: householdData.id,
+        user_id: userId,
+        full_name: 'Administrador del Hogar',
+        role: 'admin',
+        is_active: true,
+      });
+
+      if (mError) throw new Error(mError.message);
+
+      setHouseholdName('');
+      setFeedback({ type: 'ok', text: 'Hogar creado correctamente.' });
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error creando el hogar',
+      });
+    } finally {
+      setCreatingHousehold(false);
+    }
+  };
+
+  const handleSavePatient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedHouseholdId || !canManageConfig) return;
+
+    setSavingPatient(true);
+    setFeedback(null);
+
+    const payload = {
+      household_id: selectedHouseholdId,
+      full_name: fullName.trim(),
+      birth_date: birthDate,
+      document_type: documentType.trim() || null,
+      document_number: documentNumber.trim() || null,
+      blood_type: bloodType.trim() || null,
+      eps_name: epsName.trim(),
+      eps_affiliation_type: epsAffiliationType,
+      cotizante_name:
+        epsAffiliationType === 'beneficiario' ? cotizanteName.trim() || null : null,
+      allergies: allergies.trim() || null,
+      general_notes: generalNotes.trim() || null,
+      is_active: true,
+    };
+
+    try {
+      if (isNewPatientMode || !selectedPatient) {
+        const { error } = await supabase.from('patients').insert(payload);
+        if (error) throw new Error(error.message);
+        setFeedback({ type: 'ok', text: 'Paciente registrado correctamente.' });
+      } else {
+        const { error } = await supabase
+          .from('patients')
+          .update(payload)
+          .eq('id', selectedPatient.id);
+        if (error) throw new Error(error.message);
+        setFeedback({ type: 'ok', text: 'Ficha del paciente actualizada.' });
+      }
+
+      onClearForceNewPatient?.();
+      setIsNewPatientMode(false);
+      await onRefreshPatients();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error guardando el paciente',
+      });
+    } finally {
+      setSavingPatient(false);
+    }
+  };
+
+  const handleAddPathology = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPatient || !canManageConfig || !pathologyName.trim()) return;
+
+    setSavingPathology(true);
+    setFeedback(null);
+
+    try {
+      const { error } = await supabase.from('patient_pathologies').insert({
+        patient_id: selectedPatient.id,
+        name: pathologyName.trim(),
+        status: pathologyStatus,
+        diagnosed_at: diagnosedAt || null,
+        notes: pathologyNotes.trim() || null,
+      });
+
+      if (error) throw new Error(error.message);
+
+      setPathologyName('');
+      setDiagnosedAt('');
+      setPathologyNotes('');
+      setFeedback({ type: 'ok', text: 'Patología vinculada al paciente.' });
+      await onRefreshPatients();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error agregando la patología',
+      });
+    } finally {
+      setSavingPathology(false);
+    }
+  };
+
+  if (!selectedHouseholdId) {
+    return (
+      <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <div>
+          <h2 className="text-lg font-bold text-white">Crear tu primer Hogar</h2>
+          <p className="text-xs text-slate-400">
+            Un hogar agrupa a los pacientes, cuidadores y familiares que comparten el cuidado.
+          </p>
+        </div>
+
+        <form onSubmit={handleCreateHousehold} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-200">
+              Nombre del hogar *
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ej. Hogar Familia Arango"
+              value={householdName}
+              onChange={(e) => setHouseholdName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={creatingHousehold}
+            className="min-h-[44px] w-full rounded-xl bg-sky-500 px-4 py-2 text-sm font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+          >
+            {creatingHousehold ? 'Creando hogar...' : 'Crear hogar'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs ${
+            feedback.type === 'ok'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Formulario principal de Paciente */}
+      <form
+        onSubmit={handleSavePatient}
+        className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-white">
+              {isNewPatientMode || !selectedPatient
+                ? 'Registrar Nuevo Paciente en el Hogar'
+                : `Ficha de ${selectedPatient.full_name}`}
+            </h2>
+            <p className="text-xs text-slate-400">
+              Identidad, tipo de sangre, EPS y vinculación individual por enfermo.
+            </p>
+          </div>
+
+          {selectedPatient && canManageConfig && (
+            <button
+              type="button"
+              onClick={() => {
+                onClearForceNewPatient?.();
+                setIsNewPatientMode((prev) => !prev);
+              }}
+              className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-slate-700"
+            >
+              {isNewPatientMode ? 'Ver ficha actual' : '+ Nuevo paciente'}
+            </button>
+          )}
+        </div>
+
+        <div>
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+            Nombre completo * <FieldHelp fieldKey="patient_full_name" />
+          </label>
+          <input
+            type="text"
+            required
+            disabled={!canManageConfig}
+            placeholder="Ej. Luis Carlos Arango Martínez"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              Fecha de nacimiento * <FieldHelp fieldKey="patient_birth_date" />
+            </label>
+            <input
+              type="date"
+              required
+              disabled={!canManageConfig}
+              value={birthDate}
+              onChange={(e) => setBirthDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              Tipo de sangre (RH) <FieldHelp fieldKey="patient_blood_type" />
+            </label>
+            <select
+              disabled={!canManageConfig}
+              value={bloodType}
+              onChange={(e) => setBloodType(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            >
+              <option value="">Seleccionar...</option>
+              <option value="O+">O+</option>
+              <option value="O-">O-</option>
+              <option value="A+">A+</option>
+              <option value="A-">A-</option>
+              <option value="B+">B+</option>
+              <option value="B-">B-</option>
+              <option value="AB+">AB+</option>
+              <option value="AB-">AB-</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-200">Tipo Doc.</label>
+            <select
+              disabled={!canManageConfig}
+              value={documentType}
+              onChange={(e) => setDocumentType(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-white disabled:opacity-60"
+            >
+              <option value="CC">CC</option>
+              <option value="TI">TI</option>
+              <option value="RC">RC</option>
+              <option value="CE">CE</option>
+              <option value="PPT">PPT</option>
+            </select>
+          </div>
+
+          <div className="col-span-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              Número de documento <FieldHelp fieldKey="patient_document_number" />
+            </label>
+            <input
+              type="text"
+              disabled={!canManageConfig}
+              placeholder="Ej. 3854770"
+              value={documentNumber}
+              onChange={(e) => setDocumentNumber(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              EPS del paciente * <FieldHelp fieldKey="patient_eps_name" />
+            </label>
+            <input
+              type="text"
+              required
+              disabled={!canManageConfig}
+              placeholder="Ej. EPS Sura, Sanitas, Nueva EPS"
+              value={epsName}
+              onChange={(e) => setEpsName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              Tipo de vinculación EPS * <FieldHelp fieldKey="patient_eps_affiliation_type" />
+            </label>
+            <select
+              disabled={!canManageConfig}
+              value={epsAffiliationType}
+              onChange={(e) =>
+                setEpsAffiliationType(e.target.value as EpsAffiliationType)
+              }
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            >
+              <option value="cotizante">Cotizante</option>
+              <option value="beneficiario">Beneficiario</option>
+            </select>
+          </div>
+        </div>
+
+        {epsAffiliationType === 'beneficiario' && (
+          <div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              Nombre del cotizante titular <FieldHelp fieldKey="patient_cotizante_name" />
+            </label>
+            <input
+              type="text"
+              disabled={!canManageConfig}
+              placeholder="Nombre de quien figura como cotizante en la EPS"
+              value={cotizanteName}
+              onChange={(e) => setCotizanteName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            />
+          </div>
+        )}
+
+        <div>
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+            Alergias conocidas <FieldHelp fieldKey="patient_allergies" />
+          </label>
+          <input
+            type="text"
+            disabled={!canManageConfig}
+            placeholder="Ej. Penicilina, Dipirona, Ninguna conocida"
+            value={allergies}
+            onChange={(e) => setAllergies(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-200">
+            Notas generales de cuidado
+          </label>
+          <textarea
+            rows={2}
+            disabled={!canManageConfig}
+            placeholder="Indicaciones clave de movilidad, comunicación o preferencias del paciente"
+            value={generalNotes}
+            onChange={(e) => setGeneralNotes(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+          />
+        </div>
+
+        {canManageConfig && (
+          <button
+            type="submit"
+            disabled={savingPatient}
+            className="min-h-[44px] w-full rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+          >
+            {savingPatient ? 'Guardando...' : 'Guardar paciente'}
+          </button>
+        )}
+      </form>
+
+      {/* Patologías vinculadas al paciente seleccionado */}
+      {selectedPatient && !isNewPatientMode && (
+        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
+          <div>
+            <h3 className="text-sm font-bold text-white">
+              Patologías de {selectedPatient.full_name} ({selectedPatient.pathologies.length})
+            </h3>
+            <p className="text-xs text-slate-400">
+              Diagnósticos para vincular medicamentos, citas y soportes clínicos.
+            </p>
+          </div>
+
+          {selectedPatient.pathologies.length > 0 && (
+            <div className="space-y-2">
+              {selectedPatient.pathologies.map((path) => (
+                <div
+                  key={path.id}
+                  className="rounded-xl border border-slate-800 bg-slate-800/60 p-3 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-white">{path.name}</span>
+                    <span className="rounded-md bg-sky-500/15 px-2 py-0.5 font-semibold text-sky-300">
+                      {path.status}
+                    </span>
+                  </div>
+                  {path.diagnosed_date && (
+                    <p className="mt-1 text-slate-400">Diagnóstico: {path.diagnosed_date}</p>
+                  )}
+                  {path.notes && <p className="mt-1 text-slate-300">{path.notes}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {canManageConfig && (
+            <form onSubmit={handleAddPathology} className="space-y-3 border-t border-slate-800 pt-4">
+              <div>
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+                  Nueva patología * <FieldHelp fieldKey="pathology_name" />
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ej. Hipertensión arterial / Diabetes tipo 2"
+                  value={pathologyName}
+                  onChange={(e) => setPathologyName(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-200">Estado</label>
+                  <select
+                    value={pathologyStatus}
+                    onChange={(e) => setPathologyStatus(e.target.value as PathologyStatus)}
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="cronica">Crónica</option>
+                    <option value="activa">Activa</option>
+                    <option value="en_control">En control</option>
+                    <option value="resuelta">Resuelta</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-200">
+                    Fecha diagnóstico
+                  </label>
+                  <input
+                    type="date"
+                    value={diagnosedAt}
+                    onChange={(e) => setDiagnosedAt(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <input
+                type="text"
+                placeholder="Notas o recomendaciones médicas (opcional)"
+                value={pathologyNotes}
+                onChange={(e) => setPathologyNotes(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+              />
+
+              <button
+                type="submit"
+                disabled={savingPathology}
+                className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {savingPathology ? 'Guardando...' : '+ Agregar patología'}
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
