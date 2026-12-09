@@ -40,6 +40,8 @@ export function useHouseholdContext() {
 
   const setSelectedHouseholdId = useCallback((id: string | null) => {
     setSelectedHouseholdIdState(id);
+    setSelectedPatientIdState(null);
+    localStorage.removeItem(STORAGE_PATIENT_KEY);
     if (id) {
       localStorage.setItem(STORAGE_HOUSEHOLD_KEY, id);
     } else {
@@ -100,12 +102,13 @@ export function useHouseholdContext() {
       }));
 
       setPatients(enriched);
+      const currentStoredPatientId = localStorage.getItem(STORAGE_PATIENT_KEY);
       const validPrev =
-        selectedPatientId && enriched.some((p) => p.id === selectedPatientId);
-      const nextPatientId = validPrev ? selectedPatientId : enriched[0]?.id ?? null;
+        currentStoredPatientId && enriched.some((p) => p.id === currentStoredPatientId);
+      const nextPatientId = validPrev ? currentStoredPatientId : enriched[0]?.id ?? null;
       setSelectedPatientId(nextPatientId);
     },
-    [selectedPatientId, setSelectedPatientId]
+    [setSelectedPatientId]
   );
 
   const loadHouseholdsAndMemberships = useCallback(

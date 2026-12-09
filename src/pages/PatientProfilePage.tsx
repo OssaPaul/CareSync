@@ -64,6 +64,14 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
   }, [forceNewPatient, selectedPatient]);
 
   useEffect(() => {
+    setPathologyName('');
+    setPathologyStatus('activa');
+    setDiagnosedAt('');
+    setPathologyNotes('');
+    setFeedback(null);
+  }, [selectedPatient?.id]);
+
+  useEffect(() => {
     if (!selectedPatient || isNewPatientMode) {
       setFullName('');
       setBirthDate('');
@@ -98,29 +106,24 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
     setFeedback(null);
 
     try {
-      const { data: householdData, error: hError } = await supabase
-        .from('households')
-        .insert({
-          name: householdName.trim(),
-          created_by: userId,
-        })
-        .select('id')
-        .single();
+      const { data: createdHouseholdId, error: rpcError } = await supabase.rpc(
+        'create_household_with_admin',
+        {
+          p_household_name: householdName.trim(),
+          p_full_name: null,
+        }
+      );
 
-      if (hError) throw new Error(hError.message);
-
-      const { error: mError } = await supabase.from('household_members').insert({
-        household_id: householdData.id,
-        user_id: userId,
-        full_name: 'Administrador del Hogar',
-        role: 'admin',
-        is_active: true,
-      });
-
-      if (mError) throw new Error(mError.message);
+      if (rpcError) throw new Error(rpcError.message);
+      if (!createdHouseholdId) {
+        throw new Error('No se recibió el identificador del hogar creado.');
+      }
 
       setHouseholdName('');
-      setFeedback({ type: 'ok', text: 'Hogar creado correctamente.' });
+      setFeedback({
+        type: 'ok',
+        text: 'Hogar creado correctamente. Ahora registra tu primer paciente.',
+      });
       await onRefreshAll();
     } catch (err) {
       setFeedback({
@@ -169,9 +172,17 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
         setFeedback({ type: 'ok', text: 'Ficha del paciente actualizada.' });
       }
 
+      const wasNewPatient = isNewPatientMode || !selectedPatient;
       onClearForceNewPatient?.();
       setIsNewPatientMode(false);
       await onRefreshPatients();
+
+      if (wasNewPatient) {
+        setFeedback({
+          type: 'ok',
+          text: 'Paciente guardado. Ahora agrega al menos un diagnóstico, patología o evento clínico desencadenante (enfermedad, accidente o cirugía) para activar su plan de cuidado.',
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -184,26 +195,31 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
 
   const handleAddPathology = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPatient || !canManageConfig || !pathologyName.trim()) return;
+    const activePatientId = selectedPatient?.id;
+    if (!activePatientId || !canManageConfig || !pathologyName.trim()) return;
 
     setSavingPathology(true);
     setFeedback(null);
 
     try {
       const { error } = await supabase.from('patient_pathologies').insert({
-        patient_id: selectedPatient.id,
+        patient_id: activePatientId,
         name: pathologyName.trim(),
         status: pathologyStatus,
-        diagnosed_at: diagnosedAt || null,
+        diagnosed_date: diagnosedAt || null,
         notes: pathologyNotes.trim() || null,
       });
 
       if (error) throw new Error(error.message);
 
       setPathologyName('');
+      setPathologyStatus('activa');
       setDiagnosedAt('');
       setPathologyNotes('');
-      setFeedback({ type: 'ok', text: 'Patología vinculada al paciente.' });
+      setFeedback({
+        type: 'ok',
+        text: `Patología vinculada a ${selectedPatient.full_name}.`,
+      });
       await onRefreshPatients();
     } catch (err) {
       setFeedback({
@@ -251,6 +267,12 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
       </div>
     );
   }
+
+  const patientPathologies = selectedPatient
+    ? (selectedPatient.pathologies ?? []).filter(
+        (path) => path.patient_id === selectedPatient.id
+      )
+    : [];
 
   return (
     <div className="space-y-5">
@@ -471,21 +493,30 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
         )}
       </form>
 
-      {/* Patologías vinculadas al paciente seleccionado */}
+      {/* Diagnósticos, patologías o eventos desencadenantes vinculados al paciente */}
       {selectedPatient && !isNewPatientMode && (
         <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
           <div>
             <h3 className="text-sm font-bold text-white">
-              Patologías de {selectedPatient.full_name} ({selectedPatient.pathologies.length})
+              Diagnósticos y eventos desencadenantes de {selectedPatient.full_name} (
+              {patientPathologies.length})
             </h3>
             <p className="text-xs text-slate-400">
-              Diagnósticos para vincular medicamentos, citas y soportes clínicos.
+              Registra patologías, enfermedades o accidentes/eventos clínicos (ej. caída,
+              fractura, posoperatorio) de los que dependen medicamentos, citas y controles.
             </p>
           </div>
 
-          {selectedPatient.pathologies.length > 0 && (
+          {patientPathologies.length === 0 && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+              Paso obligatorio: agrega al menos una patología o evento desencadenante antes de
+              continuar a Hoy, Kardex o Citas.
+            </div>
+          )}
+
+          {patientPathologies.length > 0 && (
             <div className="space-y-2">
-              {selectedPatient.pathologies.map((path) => (
+              {patientPathologies.map((path) => (
                 <div
                   key={path.id}
                   className="rounded-xl border border-slate-800 bg-slate-800/60 p-3 text-xs"
@@ -508,13 +539,16 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
           {canManageConfig && (
             <form onSubmit={handleAddPathology} className="space-y-3 border-t border-slate-800 pt-4">
               <div>
+                <p className="mb-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-200">
+                  Nueva patología para: {selectedPatient.full_name}
+                </p>
                 <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
                   Nueva patología * <FieldHelp fieldKey="pathology_name" />
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="Ej. Hipertensión arterial / Diabetes tipo 2"
+                  placeholder="Ej. Hipertensión, Diabetes tipo 2, Caída con fractura de cadera"
                   value={pathologyName}
                   onChange={(e) => setPathologyName(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"

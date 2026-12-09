@@ -176,9 +176,10 @@ export function useDaySummary(patientId: string | null, householdId: string | nu
             category: 'authorization',
             title: `Renovación / Autorización: ${med.medication_name}`,
             detail: `Estado: ${med.authorization_status}${
-              med.renewal_alert_date ? ` · Alerta desde \${med.renewal_alert_date}` : ''
+              med.renewal_alert_date ? ` · Alerta desde ${med.renewal_alert_date}` : ''
             }.`,
           });
+		  
         }
       }
 

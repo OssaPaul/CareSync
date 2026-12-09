@@ -8,6 +8,8 @@ import {
   PatientPathology,
 } from '../types/caresync';
 
+export type { Household };
+
 export interface PatientWithPathologies extends Patient {
   pathologies: PatientPathology[];
 }
@@ -38,6 +40,8 @@ export function useHouseholdContext() {
 
   const setSelectedHouseholdId = useCallback((id: string | null) => {
     setSelectedHouseholdIdState(id);
+    setSelectedPatientIdState(null);
+    localStorage.removeItem(STORAGE_PATIENT_KEY);
     if (id) {
       localStorage.setItem(STORAGE_HOUSEHOLD_KEY, id);
     } else {
@@ -54,98 +58,113 @@ export function useHouseholdContext() {
     }
   }, []);
 
-  const loadHouseholdsAndMemberships = useCallback(async (uid: string) => {
-    const { data, error: memError } = await supabase
-      .from('household_members')
-      .select('household_id, role, full_name, households(*)')
-      .eq('user_id', uid)
-      .eq('is_active', true);
+  const loadPatientsForHousehold = useCallback(
+    async (householdId: string) => {
+      const { data: patientsData, error: patError } = await supabase
+        .from('patients')
+        .select('*')
+        .eq('household_id', householdId)
+        .eq('is_active', true)
+        .order('created_at', { ascending: true });
 
-    if (memError) {
-      throw new Error(memError.message);
-    }
-
-    const rows = (data ?? []) as unknown as HouseholdMembershipRow[];
-    const extractedHouseholds: Household[] = [];
-    const extractedMembers: HouseholdMember[] = [];
-
-    for (const row of rows) {
-      const h = Array.isArray(row.households) ? row.households[0] : row.households;
-      if (h) {
-        extractedHouseholds.push(h);
+      if (patError) {
+        throw new Error(patError.message);
       }
-      extractedMembers.push({
-        id: `${row.household_id}_${uid}`,
-        household_id: row.household_id,
-        user_id: uid,
-        full_name: row.full_name,
-        role: row.role,
-        is_active: true,
-        created_at: '',
-        updated_at: '',
-      });
-    }
 
-    setHouseholds(extractedHouseholds);
-    setMemberships(extractedMembers);
+      const list = (patientsData ?? []) as Patient[];
+      if (list.length === 0) {
+        setPatients([]);
+        setSelectedPatientId(null);
+        return;
+      }
 
-    setSelectedHouseholdIdState((prev) => {
-      const valid = prev && extractedHouseholds.some((h) => h.id === prev);
-      const nextId = valid ? prev : extractedHouseholds[0]?.id ?? null;
-      if (nextId) localStorage.setItem(STORAGE_HOUSEHOLD_KEY, nextId);
-      return nextId;
-    });
-  }, []);
+      const patientIds = list.map((p) => p.id);
+      const { data: pathologiesData, error: pathError } = await supabase
+        .from('patient_pathologies')
+        .select('*')
+        .in('patient_id', patientIds)
+        .order('created_at', { ascending: false });
 
-  const loadPatientsForHousehold = useCallback(async (householdId: string) => {
-    const { data: patientsData, error: patError } = await supabase
-      .from('patients')
-      .select('*')
-      .eq('household_id', householdId)
-      .eq('is_active', true)
-      .order('created_at', { ascending: true });
+      if (pathError) {
+        console.warn('No se pudieron cargar patologías:', pathError.message);
+      }
 
-    if (patError) {
-      throw new Error(patError.message);
-    }
+      const byPatient = new Map<string, PatientPathology[]>();
+      for (const item of (pathologiesData ?? []) as PatientPathology[]) {
+        const arr = byPatient.get(item.patient_id) ?? [];
+        arr.push(item);
+        byPatient.set(item.patient_id, arr);
+      }
 
-    const list = (patientsData ?? []) as Patient[];
-    if (list.length === 0) {
-      setPatients([]);
-      setSelectedPatientId(null);
-      return;
-    }
+      const enriched: PatientWithPathologies[] = list.map((p) => ({
+        ...p,
+        pathologies: byPatient.get(p.id) ?? [],
+      }));
 
-    const patientIds = list.map((p) => p.id);
-    const { data: pathologiesData, error: pathError } = await supabase
-      .from('patient_pathologies')
-      .select('*')
-      .in('patient_id', patientIds)
-      .order('created_at', { ascending: false });
+      setPatients(enriched);
+      const currentStoredPatientId = localStorage.getItem(STORAGE_PATIENT_KEY);
+      const validPrev =
+        currentStoredPatientId && enriched.some((p) => p.id === currentStoredPatientId);
+      const nextPatientId = validPrev ? currentStoredPatientId : enriched[0]?.id ?? null;
+      setSelectedPatientId(nextPatientId);
+    },
+    [setSelectedPatientId]
+  );
 
-    if (pathError) {
-      console.warn('No se pudieron cargar patologías:', pathError.message);
-    }
+  const loadHouseholdsAndMemberships = useCallback(
+    async (uid: string) => {
+      const { data, error: memError } = await supabase
+        .from('household_members')
+        .select('household_id, role, full_name, households(*)')
+        .eq('user_id', uid)
+        .eq('is_active', true);
 
-    const byPatient = new Map<string, PatientPathology[]>();
-    for (const item of (pathologiesData ?? []) as PatientPathology[]) {
-      const arr = byPatient.get(item.patient_id) ?? [];
-      arr.push(item);
-      byPatient.set(item.patient_id, arr);
-    }
+      if (memError) {
+        throw new Error(memError.message);
+      }
 
-    const enriched: PatientWithPathologies[] = list.map((p) => ({
-      ...p,
-      pathologies: byPatient.get(p.id) ?? [],
-    }));
+      const rows = (data ?? []) as unknown as HouseholdMembershipRow[];
+      const extractedHouseholds: Household[] = [];
+      const extractedMembers: HouseholdMember[] = [];
 
-    setPatients(enriched);
-    const validPrev =
-      selectedPatientId && enriched.some((p) => p.id === selectedPatientId);
-    const nextPatientId = validPrev ? selectedPatientId : enriched[0]?.id ?? null;
-    setSelectedPatientId(nextPatientId);
-	
-  }, [setSelectedPatientId]);
+      for (const row of rows) {
+        const h = Array.isArray(row.households) ? row.households[0] : row.households;
+        if (h) {
+          extractedHouseholds.push(h);
+        }
+        extractedMembers.push({
+          id: `${row.household_id}_${uid}`,
+          household_id: row.household_id,
+          user_id: uid,
+          full_name: row.full_name,
+          role: row.role,
+          is_active: true,
+          created_at: '',
+          updated_at: '',
+        });
+      }
+
+      setHouseholds(extractedHouseholds);
+      setMemberships(extractedMembers);
+
+      const validStoredHousehold =
+        selectedHouseholdId &&
+        extractedHouseholds.some((h) => h.id === selectedHouseholdId);
+      const nextHouseholdId = validStoredHousehold
+        ? selectedHouseholdId
+        : extractedHouseholds[0]?.id ?? null;
+
+      setSelectedHouseholdId(nextHouseholdId);
+
+      if (nextHouseholdId) {
+        await loadPatientsForHousehold(nextHouseholdId);
+      } else {
+        setPatients([]);
+        setSelectedPatientId(null);
+      }
+    },
+    [loadPatientsForHousehold, selectedHouseholdId, setSelectedHouseholdId, setSelectedPatientId]
+  );
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -174,14 +193,32 @@ export function useHouseholdContext() {
   useEffect(() => {
     void refreshAll();
 
-    const { data: authListener } = supabase.auth.onAuthStateChange(() => {
-      void refreshAll();
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (
+        event === 'SIGNED_IN' ||
+        event === 'INITIAL_SESSION' ||
+        event === 'TOKEN_REFRESHED'
+      ) {
+        void (async () => {
+          await refreshAll();
+          const currentHhId = localStorage.getItem(STORAGE_HOUSEHOLD_KEY);
+          if (session?.user?.id && currentHhId) {
+            await loadPatientsForHousehold(currentHhId);
+          }
+        })();
+      } else if (event === 'SIGNED_OUT') {
+        setUserId(null);
+        setHouseholds([]);
+        setMemberships([]);
+        setPatients([]);
+        setSelectedPatientId(null);
+      }
     });
 
     return () => {
       authListener.subscription.unsubscribe();
     };
-  }, [refreshAll]);
+  }, [refreshAll, loadPatientsForHousehold, setSelectedPatientId]);
 
   useEffect(() => {
     if (!selectedHouseholdId) {

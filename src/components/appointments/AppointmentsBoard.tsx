@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FieldHelp } from '../help/FieldHelp';
 import {
   AppointmentAndAuthorization,
@@ -109,11 +109,30 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  useEffect(() => {
+    setShowApptForm(false);
+    setShowProviderForm(false);
+    setEventType('cita_medica');
+    setTitle('');
+    setScheduledAt(toLocalInputValue());
+    setPathologyId('');
+    setProviderId('');
+    setAuthCode('');
+    setAuthStatus('pendiente');
+    setAuthDueDate('');
+    setPrepInstructions('');
+    setPrepReminderAt('');
+    setNotes('');
+    setFeedback(null);
+  }, [patientId]);
+
+  const patientPathologies = pathologies.filter((pa) => pa.patient_id === patientId);
+
   const providerMap = new Map<string, ServiceProvider>();
   for (const pr of providers) providerMap.set(pr.id, pr);
 
   const pathologyMap = new Map<string, PatientPathology>();
-  for (const pa of pathologies) pathologyMap.set(pa.id, pa);
+  for (const pa of patientPathologies) pathologyMap.set(pa.id, pa);
 
   const handleSaveProvider = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -319,6 +338,10 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
           onSubmit={handleSaveAppointment}
           className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 md:grid-cols-3"
         >
+          <div className="md:col-span-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-200">
+            Nueva cita / autorización para: {patientName}
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-200">Tipo de evento *</label>
             <select
@@ -388,7 +411,7 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
               className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
             >
               <option value="">Sin patología específica</option>
-              {pathologies.map((pa) => (
+              {patientPathologies.map((pa) => (
                 <option key={pa.id} value={pa.id}>
                   {pa.name}
                 </option>

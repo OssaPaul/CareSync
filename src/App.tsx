@@ -5,6 +5,7 @@ import { supabase } from './lib/supabase';
 import { AppointmentsPage } from './pages/AppointmentsPage';
 import { CareLogPage } from './pages/CareLogPage';
 import { LoginPage } from './pages/LoginPage';
+import { PromoPage } from './pages/PromoPage';
 import { MedicationsPage } from './pages/MedicationsPage';
 import { PatientProfilePage } from './pages/PatientProfilePage';
 import { TodayPage } from './pages/TodayPage';
@@ -61,10 +62,26 @@ export function App() {
       </div>
     );
   }
-
+  
   if (!userId) {
+    if (window.location.pathname === '/promo') {
+      return <PromoPage onGoToApp={() => { window.location.href = '/'; }} />;
+    }
     return <LoginPage />;
   }
+
+  const hasHousehold = Boolean(selectedHouseholdId);
+  const hasPatients = (patients ?? []).length > 0;
+  const hasPathologies = (selectedPatient?.pathologies ?? []).length > 0;
+  const needsClinicalTrigger = hasHousehold && hasPatients && !hasPathologies;
+
+  const effectiveTab: ActiveTab = !hasHousehold
+    ? 'patient'
+    : !hasPatients && activeTab === 'today'
+      ? 'patient'
+      : needsClinicalTrigger && activeTab !== 'patient'
+        ? 'patient'
+        : activeTab;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 sm:py-4">
@@ -102,39 +119,41 @@ export function App() {
             </div>
           )}
 
-          <PatientSwitcher
-            households={households}
-            selectedHouseholdId={selectedHouseholdId}
-            onSelectHousehold={(id) => {
-              setForceNewPatient(false);
-              setSelectedHouseholdId(id);
-              setActiveTab('today');
-            }}
-            patients={patients}
-            selectedPatient={selectedPatient}
-            onSelectPatient={(id) => {
-              setForceNewPatient(false);
-              setSelectedPatientId(id);
-              setActiveTab('today');
-            }}
-            canManageConfig={canManageConfig}
-            onAddPatientClick={() => {
-              setForceNewPatient(true);
-              setActiveTab('patient');
-            }}
-          />
-
-          {activeTab === 'today' && (
-            <TodayPage
-              userId={userId}
-              households={households}
+          {hasHousehold && (
+            <PatientSwitcher
+              households={households ?? []}
               selectedHouseholdId={selectedHouseholdId}
               onSelectHousehold={(id) => {
                 setForceNewPatient(false);
                 setSelectedHouseholdId(id);
                 setActiveTab('today');
               }}
-              patients={patients}
+              patients={patients ?? []}
+              selectedPatient={selectedPatient}
+              onSelectPatient={(id) => {
+                setForceNewPatient(false);
+                setSelectedPatientId(id);
+                setActiveTab('today');
+              }}
+              canManageConfig={canManageConfig}
+              onAddPatientClick={() => {
+                setForceNewPatient(true);
+                setActiveTab('patient');
+              }}
+            />
+          )}
+
+          {hasHousehold && effectiveTab === 'today' && (
+            <TodayPage
+              userId={userId}
+              households={households ?? []}
+              selectedHouseholdId={selectedHouseholdId}
+              onSelectHousehold={(id) => {
+                setForceNewPatient(false);
+                setSelectedHouseholdId(id);
+                setActiveTab('today');
+              }}
+              patients={patients ?? []}
               selectedPatient={selectedPatient}
               onSelectPatient={(id) => {
                 setForceNewPatient(false);
@@ -146,7 +165,7 @@ export function App() {
             />
           )}
 
-          {activeTab === 'medications' && (
+          {hasHousehold && effectiveTab === 'medications' && (
             <MedicationsPage
               userId={userId}
               selectedHouseholdId={selectedHouseholdId}
@@ -156,7 +175,7 @@ export function App() {
             />
           )}
 
-          {activeTab === 'appointments' && (
+          {hasHousehold && effectiveTab === 'appointments' && (
             <AppointmentsPage
               selectedHouseholdId={selectedHouseholdId}
               selectedPatient={selectedPatient}
@@ -165,7 +184,7 @@ export function App() {
             />
           )}
 
-          {activeTab === 'carelog' && (
+          {hasHousehold && effectiveTab === 'carelog' && (
             <CareLogPage
               userId={userId}
               selectedHouseholdId={selectedHouseholdId}
@@ -174,7 +193,7 @@ export function App() {
             />
           )}
 
-          {activeTab === 'vault' && (
+          {hasHousehold && effectiveTab === 'vault' && (
             <VaultPage
               userId={userId}
               selectedHouseholdId={selectedHouseholdId}
@@ -183,19 +202,18 @@ export function App() {
             />
           )}
 
-          {activeTab === 'patient' && (
+          {effectiveTab === 'patient' && (
             <PatientProfilePage
               userId={userId}
               selectedHouseholdId={selectedHouseholdId}
               selectedPatient={selectedPatient}
-              canManageConfig={canManageConfig}
+              canManageConfig={true}
               onRefreshAll={refreshAll}
               onRefreshPatients={refreshPatients}
-              forceNewPatient={forceNewPatient}
+              forceNewPatient={forceNewPatient || (hasHousehold && !hasPatients)}
               onClearForceNewPatient={() => setForceNewPatient(false)}
             />
           )}
-		  
         </main>
 
         {/* Barra inferior fija tipo app / APK */}

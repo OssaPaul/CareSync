@@ -1,0 +1,15 @@
+[TikTok / IG Reels / FB / YouTube]
+                │
+                ▼
+[Landing Page en Cloudflare (caresync.paulossa1961.workers.dev/promo)]
+   ├── Video promocional incrustado arriba
+   ├── Formulario corto: Nombre + WhatsApp + Correo + Perfil (Familia / Cuidador / Hogar)
+   └── Botón: "Activar mis 7 días gratis"
+                │
+        ┌───────┴───────┐
+        ▼               ▼
+[Registro directo   [API Brevo (Contacto + Lista #CareSync-Trial)]
+ en CareSync App]        │
+                         ▼
+               [Secuencia de 4 correos en Brevo]
+               (Día 0: Bienvenida y acceso → Día 2: Kardex → Día 5: Alerta → Día 7: Cierre planes)

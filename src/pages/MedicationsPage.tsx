@@ -39,7 +39,23 @@ export const MedicationsPage: React.FC<MedicationsPageProps> = ({
   const handleCreateMedication = async (
     payload: Omit<Medication, 'id' | 'created_at' | 'updated_at'>
   ) => {
-    const { error } = await supabase.from('medications').insert(payload);
+    const validPathologyIds = new Set(
+      (selectedPatient.pathologies ?? [])
+        .filter((p) => p.patient_id === selectedPatient.id)
+        .map((p) => p.id)
+    );
+
+    if (payload.pathology_id && !validPathologyIds.has(payload.pathology_id)) {
+      throw new Error(
+        'La patología seleccionada no pertenece al paciente activo. Selecciona una patología válida.'
+      );
+    }
+
+    const { error } = await supabase.from('medications').insert({
+      ...payload,
+      patient_id: selectedPatient.id,
+      pathology_id: payload.pathology_id || null,
+    });
     if (error) throw new Error(error.message);
     await refreshDay();
   };

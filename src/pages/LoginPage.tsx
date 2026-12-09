@@ -44,6 +44,23 @@ export const LoginPage: React.FC = () => {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4 text-slate-100">
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
+        <div className="mb-4 flex justify-center">
+          <img
+            src="/icon-512.png"
+            alt="CareSync — Gestión Familiar de Salud"
+            className="h-24 w-24 object-contain drop-shadow-md"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.dataset.fallbackTried) {
+                target.dataset.fallbackTried = '1';
+                target.src = '/icon.svg';
+              } else {
+                target.style.display = 'none';
+              }
+            }}
+          />
+        </div>
+
         <div className="mb-6">
           <p className="text-xs font-bold uppercase tracking-widest text-sky-400">
             CareSync · Cuidado Familiar

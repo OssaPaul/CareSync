@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FieldHelp } from '../help/FieldHelp';
 import { EnrichedMedicationLog } from '../../hooks/useDaySummary';
 import {
@@ -67,8 +67,30 @@ export const KardexList: React.FC<KardexListProps> = ({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  useEffect(() => {
+    setShowForm(false);
+    setMedicationName('');
+    setDosage('');
+    setRoute('Oral');
+    setPathologyId('');
+    setFrequencyHours('12');
+    setScheduleTimesText('08:00, 20:00');
+    setStartDate(new Date().toISOString().slice(0, 10));
+    setEndDate('');
+    setStockQuantity('30');
+    setStockUnit('tabletas');
+    setLowStockThreshold('6');
+    setExpirationDate('');
+    setRequiresAuth(false);
+    setAuthStatus('no_requiere');
+    setRenewalAlertDate('');
+    setFeedback(null);
+  }, [patientId]);
+
+  const patientPathologies = pathologies.filter((p) => p.patient_id === patientId);
+
   const pathologyMap = new Map<string, PatientPathology>();
-  for (const p of pathologies) pathologyMap.set(p.id, p);
+  for (const p of patientPathologies) pathologyMap.set(p.id, p);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -163,10 +185,15 @@ export const KardexList: React.FC<KardexListProps> = ({
           onSubmit={handleCreate}
           className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 md:grid-cols-3"
         >
+          <div className="md:col-span-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-200">
+            Nuevo medicamento para: {patientName}
+          </div>
+
           <div>
             <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
               Medicamento * <FieldHelp fieldKey="medication_name" />
             </label>
+			
             <input
               type="text"
               required
@@ -197,12 +224,13 @@ export const KardexList: React.FC<KardexListProps> = ({
               className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
             >
               <option value="">Sin patología específica</option>
-              {pathologies.map((p) => (
+              {patientPathologies.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
             </select>
+			
           </div>
 
           <div>
