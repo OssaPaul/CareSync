@@ -27,6 +27,38 @@ interface HouseholdSubscriptionRow {
   last_notice_key: string | null;
 }
 
+interface AppointmentReminderRow {
+  id: string;
+  patient_id: string;
+  pathology_id: string | null;
+  provider_id: string | null;
+  title: string;
+  scheduled_at: string;
+  authorization_code: string | null;
+  authorization_status: string;
+  dietary_or_prep_instructions: string | null;
+  status: string;
+  notes: string | null;
+  reminder_48h_sent_at: string | null;
+}
+
+interface PatientContactRow {
+  id: string;
+  household_id: string;
+  full_name: string;
+  email: string | null;
+  whatsapp: string | null;
+  eps_name: string;
+}
+
+interface ClinicalFormulaDocRow {
+  id: string;
+  title: string;
+  document_date: string;
+  storage_bucket: string;
+  storage_path: string;
+}
+
 const PLAN_CATALOG = {
   familiar_20k: {
     plan_code: "familiar_20k",
@@ -144,6 +176,272 @@ async function sendSubscriptionNoticeEmail(
   });
 
   return res.ok;
+}
+
+async function getAdminEmailsForHousehold(
+  env: Env & { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string },
+  householdId: string
+): Promise<string[]> {
+  const membersRes = await sbRequest(
+    env,
+    `household_members?household_id=eq.${encodeURIComponent(householdId)}&role=eq.admin&is_active=eq.true&select=user_id`,
+    { method: "GET" }
+  );
+  if (!membersRes.ok) return [];
+  const members = (await membersRes.json()) as Array<{ user_id: string }>;
+  const emails: string[] = [];
+
+  for (const m of members) {
+    if (!m.user_id) continue;
+    const authRes = await fetch(
+      `${env.SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/admin/users/${encodeURIComponent(m.user_id)}`,
+      {
+        method: "GET",
+        headers: {
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+        },
+      }
+    );
+    if (!authRes.ok) continue;
+    const userData = (await authRes.json()) as { email?: string | null };
+    if (userData.email) emails.push(userData.email.trim().toLowerCase());
+  }
+
+  return Array.from(new Set(emails));
+}
+
+async function createSignedFormulaUrl(
+  env: Env & { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string },
+  bucket: string,
+  storagePath: string,
+  expiresInSeconds = 259200 // 72 horas
+): Promise<string | null> {
+  const cleanBucket = encodeURIComponent(bucket);
+  const cleanPath = storagePath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+
+  const res = await fetch(
+    `${env.SUPABASE_URL.replace(/\/+$/, "")}/storage/v1/object/sign/${cleanBucket}/${cleanPath}`,
+    {
+      method: "POST",
+      headers: {
+        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ expiresIn: expiresInSeconds }),
+    }
+  );
+
+  if (!res.ok) {
+    console.error("Error generando signed URL:", await res.text());
+    return null;
+  }
+
+  const data = (await res.json()) as { signedURL?: string; signedUrl?: string };
+  const relativeOrFull = data.signedURL || data.signedUrl || "";
+  if (!relativeOrFull) return null;
+
+  if (relativeOrFull.startsWith("http")) return relativeOrFull;
+  const normalizedPath = relativeOrFull.startsWith("/storage/v1")
+    ? relativeOrFull
+    : `/storage/v1${relativeOrFull.startsWith("/") ? "" : "/"}${relativeOrFull}`;
+  return `${env.SUPABASE_URL.replace(/\/+$/, "")}${normalizedPath}`;
+}
+
+async function findLatestFormulaForAppointment(
+  env: Env & { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string },
+  patientId: string,
+  pathologyId: string | null
+): Promise<ClinicalFormulaDocRow | null> {
+  const baseQuery =
+    `clinical_records_and_documents?patient_id=eq.${encodeURIComponent(patientId)}` +
+    `&category=eq.formula_medica&is_archived=eq.false` +
+    (pathologyId ? `&pathology_id=eq.${encodeURIComponent(pathologyId)}` : "") +
+    `&order=document_date.desc,created_at.desc&limit=1` +
+    `&select=id,title,document_date,storage_bucket,storage_path`;
+
+  const res = await sbRequest(env, baseQuery, { method: "GET" });
+  if (!res.ok) {
+    console.error("Error buscando última fórmula médica:", await res.text());
+    return null;
+  }
+
+  const rows = (await res.json()) as ClinicalFormulaDocRow[];
+  return rows[0] || null;
+}
+
+export async function runAppointmentReminders48h(env: Env): Promise<number> {
+  if (!hasSupabaseConfig(env) || !env.BREVO_API_KEY) {
+    console.warn("Falta configuración de Supabase o BREVO_API_KEY para recordatorios.");
+    return 0;
+  }
+
+  const now = new Date();
+  const in48HoursIso = new Date(now.getTime() + 48 * 3600 * 1000).toISOString();
+  const nowIso = now.toISOString();
+
+  const query =
+    `appointments_and_authorizations?event_type=eq.cita_medica` +
+    `&status=in.(programada,confirmada)` +
+    `&reminder_48h_sent_at=is.null` +
+    `&scheduled_at=gte.${encodeURIComponent(nowIso)}` +
+    `&scheduled_at=lte.${encodeURIComponent(in48HoursIso)}` +
+    `&order=scheduled_at.asc&limit=50` +
+    `&select=id,patient_id,pathology_id,provider_id,title,scheduled_at,authorization_code,authorization_status,dietary_or_prep_instructions,status,notes,reminder_48h_sent_at`;
+
+  const apptsRes = await sbRequest(env, query, { method: "GET" });
+  if (!apptsRes.ok) {
+    console.error("Error consultando citas próximas:", await apptsRes.text());
+    return 0;
+  }
+
+  const appts = (await apptsRes.json()) as AppointmentReminderRow[];
+  let sentCount = 0;
+
+  for (const appt of appts) {
+    const patRes = await sbRequest(
+      env,
+      `patients?id=eq.${encodeURIComponent(appt.patient_id)}&select=id,household_id,full_name,email,whatsapp,eps_name&limit=1`,
+      { method: "GET" }
+    );
+    if (!patRes.ok) continue;
+    const patients = (await patRes.json()) as PatientContactRow[];
+    const patient = patients[0];
+    if (!patient) continue;
+
+    const adminEmails = await getAdminEmailsForHousehold(env, patient.household_id);
+    const recipientsSet = new Set<string>(adminEmails);
+    if (patient.email) {
+      recipientsSet.add(patient.email.trim().toLowerCase());
+    }
+    const recipients = Array.from(recipientsSet).map((email) => ({ email }));
+    if (recipients.length === 0) continue;
+
+    let pathologyName: string | null = null;
+    if (appt.pathology_id) {
+      const pathRes = await sbRequest(
+        env,
+        `patient_pathologies?id=eq.${encodeURIComponent(appt.pathology_id)}&select=name&limit=1`,
+        { method: "GET" }
+      );
+      if (pathRes.ok) {
+        const pathRows = (await pathRes.json()) as Array<{ name: string }>;
+        pathologyName = pathRows[0]?.name || null;
+      }
+    }
+
+    let providerName: string | null = null;
+    if (appt.provider_id) {
+      const provRes = await sbRequest(
+        env,
+        `service_providers?id=eq.${encodeURIComponent(appt.provider_id)}&select=name,address,city&limit=1`,
+        { method: "GET" }
+      );
+      if (provRes.ok) {
+        const provRows = (await provRes.json()) as Array<{
+          name: string;
+          address: string | null;
+          city: string | null;
+        }>;
+        const p = provRows[0];
+        if (p) {
+          providerName = [p.name, p.address, p.city].filter(Boolean).join(" · ");
+        }
+      }
+    }
+
+    const formulaDoc = await findLatestFormulaForAppointment(
+      env,
+      appt.patient_id,
+      appt.pathology_id
+    );
+    const signedFormulaUrl = formulaDoc
+      ? await createSignedFormulaUrl(env, formulaDoc.storage_bucket, formulaDoc.storage_path, 259200)
+      : null;
+
+    const formattedDate = new Date(appt.scheduled_at).toLocaleString("es-CO", {
+      timeZone: "America/Bogota",
+      dateStyle: "full",
+      timeStyle: "short",
+    });
+
+    const formulaBlockHtml = formulaDoc && signedFormulaUrl
+      ? `
+        <div style="margin:20px 0;padding:16px;background:#1e293b;border-left:4px solid #38bdf8;border-radius:10px;">
+          <p style="margin:0 0 6px 0;font-weight:bold;color:#f8fafc;">Última fórmula médica registrada</p>
+          <p style="margin:0 0 12px 0;font-size:14px;color:#cbd5e1;">
+            Documento: <strong>${formulaDoc.title}</strong> (Fecha: ${formulaDoc.document_date})
+          </p>
+          <a href="${signedFormulaUrl}" target="_blank" rel="noopener noreferrer" style="background:#0ea5e9;color:#082f49;font-weight:bold;padding:10px 18px;border-radius:8px;text-decoration:none;display:inline-block;">
+            Ver última fórmula médica (válido por 72 h)
+          </a>
+        </div>
+      `
+      : `
+        <p style="font-size:13px;color:#94a3b8;">
+          <em>No se encontró una fórmula médica cargada en la bóveda para esta patología/cita.</em>
+        </p>
+      `;
+
+    const brevoRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        "api-key": env.BREVO_API_KEY,
+      },
+      body: JSON.stringify({
+        sender: { name: "CareSync · Cuidado Familiar", email: "noreply@artrsllc.com" },
+        to: recipients,
+        subject: `Recordatorio de cita (${formattedDate}) — ${patient.full_name}`,
+        htmlContent: `
+          <div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px;">
+            <h2 style="color:#38bdf8;margin-top:0;">Recordatorio de cita médica</h2>
+            <p style="line-height:1.6;color:#cbd5e1;">
+              Hola, te recordamos la próxima cita programada para <strong>${patient.full_name}</strong>:
+            </p>
+            <ul style="line-height:1.7;color:#e2e8f0;padding-left:18px;">
+              <li><strong>Cita:</strong> ${appt.title}</li>
+              <li><strong>Fecha y hora:</strong> ${formattedDate}</li>
+              <li><strong>EPS:</strong> ${patient.eps_name}</li>
+              ${pathologyName ? `<li><strong>Patología asociada:</strong> ${pathologyName}</li>` : ""}
+              ${providerName ? `<li><strong>Prestador / Lugar:</strong> ${providerName}</li>` : ""}
+              <li><strong>Estado autorización:</strong> ${appt.authorization_status}${appt.authorization_code ? ` (Código: ${appt.authorization_code})` : ""}</li>
+              ${appt.dietary_or_prep_instructions ? `<li><strong>Preparación previa:</strong> ${appt.dietary_or_prep_instructions}</li>` : ""}
+              ${appt.notes ? `<li><strong>Notas:</strong> ${appt.notes}</li>` : ""}
+            </ul>
+            ${formulaBlockHtml}
+            <p style="font-size:12px;color:#94a3b8;border-top:1px solid #1e293b;padding-top:14px;margin-top:20px;">
+              Enviado automáticamente por CareSync.
+            </p>
+          </div>
+        `,
+      }),
+    });
+
+    if (brevoRes.ok) {
+      await sbRequest(
+        env,
+        `appointments_and_authorizations?id=eq.${encodeURIComponent(appt.id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            reminder_48h_sent_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+        }
+      );
+      sentCount += 1;
+    } else {
+      console.error("Error enviando correo de recordatorio vía Brevo:", await brevoRes.text());
+    }
+  }
+
+  return sentCount;
 }
 
 export async function runDailySubscriptionControl(env: Env): Promise<void> {
@@ -554,6 +852,11 @@ export default {
   },
 
   async scheduled(_event: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
-    ctx.waitUntil(runDailySubscriptionControl(env));
+    ctx.waitUntil(
+      Promise.all([
+        runDailySubscriptionControl(env),
+        runAppointmentReminders48h(env),
+      ])
+    );
   },
 };

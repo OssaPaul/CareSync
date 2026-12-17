@@ -40,6 +40,8 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
   const [epsAffiliationType, setEpsAffiliationType] =
     useState<EpsAffiliationType>('cotizante');
   const [cotizanteName, setCotizanteName] = useState('');
+  const [email, setEmail] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
   const [allergies, setAllergies] = useState('');
   const [generalNotes, setGeneralNotes] = useState('');
   const [savingPatient, setSavingPatient] = useState(false);
@@ -81,6 +83,8 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
       setEpsName('');
       setEpsAffiliationType('cotizante');
       setCotizanteName('');
+      setEmail('');
+      setWhatsapp('');
       setAllergies('');
       setGeneralNotes('');
       return;
@@ -94,8 +98,10 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
     setEpsName(selectedPatient.eps_name);
     setEpsAffiliationType(selectedPatient.eps_affiliation_type);
     setCotizanteName(selectedPatient.cotizante_name ?? '');
+    setEmail(selectedPatient.email ?? '');
+    setWhatsapp(selectedPatient.whatsapp ?? '');
     setAllergies(selectedPatient.allergies ?? '');
-    setGeneralNotes(selectedPatient.general_notes ?? '');
+	setGeneralNotes(selectedPatient.general_notes ?? '');
   }, [selectedPatient, isNewPatientMode]);
 
   const handleCreateHousehold = async (e: React.FormEvent) => {
@@ -153,6 +159,8 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
       eps_affiliation_type: epsAffiliationType,
       cotizante_name:
         epsAffiliationType === 'beneficiario' ? cotizanteName.trim() || null : null,
+      email: email.trim().toLowerCase() || null,
+      whatsapp: whatsapp.trim() || null,
       allergies: allergies.trim() || null,
       general_notes: generalNotes.trim() || null,
       is_active: true,
@@ -453,6 +461,36 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
             />
           </div>
         )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-200">
+              Correo electrónico (opcional)
+            </label>
+            <input
+              type="email"
+              disabled={!canManageConfig}
+              placeholder="Ej. paciente@correo.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-200">
+              WhatsApp (opcional)
+            </label>
+            <input
+              type="tel"
+              disabled={!canManageConfig}
+              placeholder="Ej. +573001234567"
+              value={whatsapp}
+              onChange={(e) => setWhatsapp(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+            />
+          </div>
+        </div>
 
         <div>
           <label className="flex items-center gap-2 text-xs font-medium text-slate-200">

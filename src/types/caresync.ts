@@ -96,6 +96,8 @@ export interface Patient {
   eps_name: string;
   eps_affiliation_type: EpsAffiliationType;
   cotizante_name: string | null;
+  email: string | null;
+  whatsapp: string | null;
   allergies: string | null;
   general_notes: string | null;
   is_active: boolean;
