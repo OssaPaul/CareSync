@@ -4,6 +4,7 @@ import {
   AppointmentAndAuthorization,
   AppointmentAuthorizationStatus,
   AppointmentEventType,
+  AppointmentModality,
   AppointmentStatus,
   PatientPathology,
   ProviderType,
@@ -34,6 +35,13 @@ const EVENT_TYPE_OPTIONS: { value: AppointmentEventType; label: string }[] = [
   { value: 'procedimiento', label: 'Procedimiento' },
   { value: 'terapia', label: 'Terapia' },
   { value: 'autorizacion', label: 'Trámite de autorización' },
+];
+
+const MODALITY_OPTIONS: { value: AppointmentModality; label: string }[] = [
+  { value: 'presencial', label: 'Presencial (IPS / Clínica)' },
+  { value: 'ambulatoria', label: 'Ambulatoria (Centro de salud)' },
+  { value: 'domiciliaria', label: 'Domiciliaria (En casa)' },
+  { value: 'telemedicina', label: 'Telemedicina (Virtual)' },
 ];
 
 const AUTH_STATUS_OPTIONS: { value: AppointmentAuthorizationStatus; label: string }[] = [
@@ -87,6 +95,7 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
 
   // Estado cita / autorización
   const [eventType, setEventType] = useState<AppointmentEventType>('cita_medica');
+  const [modality, setModality] = useState<AppointmentModality>('presencial');
   const [title, setTitle] = useState('');
   const [scheduledAt, setScheduledAt] = useState(() => toLocalInputValue());
   const [pathologyId, setPathologyId] = useState('');
@@ -113,6 +122,7 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
     setShowApptForm(false);
     setShowProviderForm(false);
     setEventType('cita_medica');
+    setModality('presencial');
     setTitle('');
     setScheduledAt(toLocalInputValue());
     setPathologyId('');
@@ -169,6 +179,13 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
   const handleSaveAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageConfig || !title.trim() || !scheduledAt) return;
+    // provider_id es opcional para domiciliaria/telemedicina
+    const requiresProvider = modality === 'presencial' || modality === 'ambulatoria';
+    if (requiresProvider && !providerId) {
+      setFeedback({ type: 'err', text: 'Selecciona una IPS / entidad para citas presenciales o ambulatorias.' });
+      setSavingAppt(false);
+      return;
+    }
     setSavingAppt(true);
     setFeedback(null);
     try {
@@ -177,6 +194,7 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
         pathology_id: pathologyId || null,
         provider_id: providerId || null,
         event_type: eventType,
+        modality,
         title: title.trim(),
         scheduled_at: new Date(scheduledAt).toISOString(),
         authorization_code: authCode.trim() || null,
@@ -358,6 +376,21 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
           </div>
 
           <div>
+            <label className="block text-xs font-medium text-slate-200">Modalidad *</label>
+            <select
+              value={modality}
+              onChange={(e) => setModality(e.target.value as AppointmentModality)}
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+            >
+              {MODALITY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
             <label className="block text-xs font-medium text-slate-200">
               Título / Motivo de cita o examen *
             </label>
@@ -388,19 +421,25 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
             <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
               IPS / Entidad / Especialista <FieldHelp fieldKey="appointment_provider" />
             </label>
-            <select
-              value={providerId}
-              onChange={(e) => setProviderId(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
-            >
-              <option value="">Seleccionar entidad...</option>
-              {providers.map((pr) => (
-                <option key={pr.id} value={pr.id}>
-                  {pr.name}
-                  {pr.address ? ` (${pr.address})` : ''}
-                </option>
-              ))}
-            </select>
+            {modality === 'domiciliaria' || modality === 'telemedicina' ? (
+              <p className="mt-1 text-xs text-slate-400">
+                No requiere entidad para modalidad {modality === 'domiciliaria' ? 'Domiciliaria' : 'Telemedicina'}.
+              </p>
+            ) : (
+              <select
+                value={providerId}
+                onChange={(e) => setProviderId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
+              >
+                <option value="">Seleccionar entidad...</option>
+                {providers.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name}
+                    {pr.address ? ` (${pr.address})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>
@@ -519,9 +558,15 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {appointments.map((appt) => {
+              {appointments.map((appt) => {
             const prov = appt.provider_id ? providerMap.get(appt.provider_id) : null;
             const path = appt.pathology_id ? pathologyMap.get(appt.pathology_id) : null;
+            const apptModality = appt.modality || 'presencial';
+            const modalityLabel = MODALITY_OPTIONS.find(m => m.value === apptModality)?.label || apptModality;
+            const modalityColor = apptModality === 'domiciliaria' ? 'bg-emerald-500/15 text-emerald-300'
+              : apptModality === 'telemedicina' ? 'bg-violet-500/15 text-violet-300'
+              : apptModality === 'ambulatoria' ? 'bg-amber-500/15 text-amber-300'
+              : 'bg-sky-500/15 text-sky-300';
 
             return (
               <div
@@ -533,6 +578,9 @@ export const AppointmentsBoard: React.FC<AppointmentsBoardProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-lg bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-300">
                         {formatDateTime(appt.scheduled_at)}
+                      </span>
+                      <span className={`rounded-lg px-2.5 py-0.5 text-xs font-semibold ${modalityColor}`}>
+                        {modalityLabel}
                       </span>
                       <h3 className="text-base font-bold text-white">{appt.title}</h3>
                       {path && (

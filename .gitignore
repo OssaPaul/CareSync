@@ -9,3 +9,4 @@ android/
 .wrangler
 .dev.vars*
 !.dev.vars.example
+ClaveSupabaseCareSync.txt

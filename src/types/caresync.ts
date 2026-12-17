@@ -26,6 +26,12 @@ export type AppointmentEventType =
   | 'autorizacion'
   | 'terapia';
 
+export type AppointmentModality =
+  | 'presencial'
+  | 'ambulatoria'
+  | 'domiciliaria'
+  | 'telemedicina';
+
 export type AppointmentAuthorizationStatus =
   | 'no_requiere'
   | 'pendiente'
@@ -165,6 +171,7 @@ export interface AppointmentAndAuthorization {
   pathology_id: string | null;
   provider_id: string | null;
   event_type: AppointmentEventType;
+  modality: AppointmentModality;
   title: string;
   scheduled_at: string; // ISO timestamptz
   authorization_code: string | null;
