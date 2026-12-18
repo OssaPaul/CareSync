@@ -914,6 +914,139 @@ export default {
       }
     }
 
+    // 4. Invitar / vincular miembro al hogar por correo (resuelve UUID automáticamente)
+    if (url.pathname === "/api/members/invite" && request.method === "POST") {
+      if (!hasSupabaseConfig(env)) {
+        return Response.json(
+          { ok: false, error: "Configuración de Supabase incompleta en el Worker." },
+          { status: 500 }
+        );
+      }
+
+      try {
+        const body = (await request.json()) as {
+          household_id?: string;
+          full_name?: string;
+          email?: string;
+          whatsapp?: string;
+          role?: "admin" | "caregiver" | "viewer";
+        };
+
+        const householdId = (body.household_id || "").trim();
+        const fullName = (body.full_name || "").trim();
+        const email = (body.email || "").trim().toLowerCase();
+        const rawWhatsapp = (body.whatsapp || "").replace(/\s+/g, "").trim();
+        const whatsapp = /^3\d{9}$/.test(rawWhatsapp) ? `+57${rawWhatsapp}` : rawWhatsapp;
+        const role = body.role || "caregiver";
+
+        if (!householdId || !fullName || !email) {
+          return Response.json(
+            { ok: false, error: "Hogar, nombre y correo son obligatorios." },
+            { status: 400 }
+          );
+        }
+
+        const membership = await verifyHouseholdMembership(env, request, householdId);
+        if (!membership.ok) {
+          return Response.json(
+            { ok: false, error: membership.error },
+            { status: membership.status }
+          );
+        }
+
+        const baseUrl = env.SUPABASE_URL.replace(/\/+$/, "");
+        let targetUserId: string | null = null;
+        let invitedByEmail = false;
+
+        // 1) Intentar invitar por correo (si no existe, lo crea y envía correo de invitación)
+        const inviteRes = await fetch(`${baseUrl}/auth/v1/invite`, {
+          method: "POST",
+          headers: {
+            apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            email,
+            data: { full_name: fullName, whatsapp },
+          }),
+        });
+
+        if (inviteRes.ok) {
+          const inviteData = (await inviteRes.json()) as { id?: string; user?: { id?: string } };
+          targetUserId = inviteData.id || inviteData.user?.id || null;
+          invitedByEmail = true;
+        } else {
+          // 2) Si ya existe el usuario en Supabase Auth, buscar su UUID
+          const listRes = await fetch(`${baseUrl}/auth/v1/admin/users?page=1&per_page=1000`, {
+            method: "GET",
+            headers: {
+              apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+            },
+          });
+
+          if (listRes.ok) {
+            const listData = (await listRes.json()) as {
+              users?: Array<{ id: string; email?: string }>;
+            };
+            const found = (listData.users || []).find(
+              (u) => (u.email || "").trim().toLowerCase() === email
+            );
+            targetUserId = found?.id || null;
+          }
+        }
+
+        if (!targetUserId) {
+          return Response.json(
+            { ok: false, error: "No se pudo crear ni encontrar el usuario en Supabase Auth." },
+            { status: 502 }
+          );
+        }
+
+        // 3) Vincular en household_members (UUID automático + rol)
+        const memberPayload: Record<string, unknown> = {
+          household_id: householdId,
+          user_id: targetUserId,
+          full_name: fullName,
+          role,
+          is_active: true,
+        };
+        if (whatsapp) {
+          memberPayload.whatsapp = whatsapp;
+        }
+
+        const upsertRes = await sbRequest(
+          env,
+          "household_members?on_conflict=household_id,user_id",
+          {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+            body: JSON.stringify(memberPayload),
+          }
+        );
+
+        if (!upsertRes.ok) {
+          const detail = await upsertRes.text();
+          return Response.json(
+            { ok: false, error: "No se pudo guardar el miembro en el hogar.", detail },
+            { status: 502 }
+          );
+        }
+
+        return Response.json({
+          ok: true,
+          invited: invitedByEmail,
+          user_id: targetUserId,
+        });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: err instanceof Error ? err.message : "Error interno" },
+          { status: 500 }
+        );
+      }
+    }
+
     return env.ASSETS.fetch(request);
   },
 

@@ -53,8 +53,8 @@ export function App() {
   const [forceNewPatient, setForceNewPatient] = useState<boolean>(false);
   const [inviteMemberOpen, setInviteMemberOpen] = useState<boolean>(false);
   const [memberFullName, setMemberFullName] = useState<string>('');
-  const [memberUserId, setMemberUserId] = useState<string>('');
   const [memberEmail, setMemberEmail] = useState<string>('');
+  const [memberWhatsapp, setMemberWhatsapp] = useState<string>('');
   const [memberRole, setMemberRole] = useState<HouseholdRole>('caregiver');
   const [memberSaving, setMemberSaving] = useState<boolean>(false);
   const [memberError, setMemberError] = useState<string | null>(null);
@@ -70,7 +70,7 @@ export function App() {
   const handleSignOut = async () => {
     await supabase.auth.signOut();
   };
-
+  	
   const handleAddMemberSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setMemberError(null);
@@ -78,62 +78,68 @@ export function App() {
 
     if (!selectedHouseholdId) {
       setMemberError('No hay un hogar seleccionado.');
-      return;
-    }
+        return;
+         }
 
-    const cleanUserId = memberUserId.trim();
-    const cleanName = memberFullName.trim();
-    const cleanEmail = memberEmail.trim();
+         const cleanName = memberFullName.trim();
+         const cleanEmail = memberEmail.trim().toLowerCase();
+         const cleanWhatsapp = memberWhatsapp.trim();
 
-    if (!cleanName) {
-      setMemberError('Ingresa el nombre completo del miembro.');
-      return;
-    }
+         if (!cleanName || !cleanEmail) {
+           setMemberError('Ingresa el nombre completo y el correo electrónico.');
+           return;
+         }
 
-    if (!cleanUserId) {
-      setMemberError(
-        'Ingresa el UUID del usuario (Auth) para registrar su membresía en el hogar.'
-      );
-      return;
-    }
+         setMemberSaving(true);
+         try {
+           const { data: sessionData } = await supabase.auth.getSession();
+           const accessToken = sessionData.session?.access_token;
+           if (!accessToken) {
+             throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+           }
 
-    setMemberSaving(true);
-    try {
-      const { error: upsertError } = await supabase
-        .from('household_members')
-        .upsert(
-          {
-            household_id: selectedHouseholdId,
-            user_id: cleanUserId,
-            full_name: cleanName,
-            role: memberRole,
-            is_active: true,
-          },
-          { onConflict: 'household_id,user_id' }
-        );
+           const res = await fetch('/api/members/invite', {
+             method: 'POST',
+             headers: {
+               'Content-Type': 'application/json',
+               Authorization: `Bearer ${accessToken}`,
+             },
+             body: JSON.stringify({
+               household_id: selectedHouseholdId,
+               full_name: cleanName,
+               email: cleanEmail,
+               whatsapp: cleanWhatsapp,
+               role: memberRole,
+             }),
+           });
 
-      if (upsertError) {
-        throw new Error(upsertError.message);
-      }
+           const json = (await res.json()) as {
+             ok?: boolean;
+             invited?: boolean;
+             error?: string;
+           };
 
-      setMemberFeedback(
-        cleanEmail
-          ? `Miembro registrado (${cleanEmail}). Si aún no tiene cuenta, compártele el acceso.`
-          : 'Miembro agregado al hogar correctamente.'
-      );
-      setMemberFullName('');
-      setMemberUserId('');
-      setMemberEmail('');
-      await refreshAll();
-    } catch (err) {
-      setMemberError(
-        err instanceof Error ? err.message : 'No se pudo agregar el miembro.'
-      );
+           if (!res.ok || !json.ok) {
+             throw new Error(json.error || 'No se pudo agregar el miembro.');
+           }
+
+           setMemberFeedback(
+             json.invited
+               ? `Invitación enviada a ${cleanEmail} y vinculado al hogar.`
+               : `${cleanName} fue vinculado al hogar correctamente.`
+           );
+           setMemberFullName('');
+           setMemberEmail('');
+           setMemberWhatsapp('');
+           await refreshAll();
+         } catch (err) {
+           setMemberError(
+             err instanceof Error ? err.message : 'No se pudo agregar el miembro.'
+       );
     } finally {
       setMemberSaving(false);
     }
   };
-
   if (loading && !userId) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
@@ -358,28 +364,26 @@ export function App() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs text-slate-300">ID de usuario (UUID)</label>
-                <input
-                  type="text"
-                  value={memberUserId}
-                  onChange={(e) => setMemberUserId(e.target.value)}
-                  placeholder="UUID de Supabase Auth"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
+                <label className="mb-1 block text-xs text-slate-300">Correo electrónico</label>
+                  <input
+                    type="email"
+                    value={memberEmail}
+                    onChange={(e) => setMemberEmail(e.target.value)}
+                    placeholder="familiar@correo.com"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
 
-              <div>
-                <label className="mb-1 block text-xs text-slate-300">
-                  Correo de referencia (opcional)
-                </label>
-                <input
-                  type="email"
-                  value={memberEmail}
-                  onChange={(e) => setMemberEmail(e.target.value)}
-                  placeholder="familiar@correo.com"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={memberWhatsapp}
+                    onChange={(e) => setMemberWhatsapp(e.target.value)}
+                    placeholder="Ej. 3001234567"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
 
               <div>
                 <label className="mb-1 block text-xs text-slate-300">Rol en el hogar</label>
