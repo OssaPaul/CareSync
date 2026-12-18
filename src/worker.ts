@@ -677,7 +677,7 @@ export default {
     // 1. Captura de lead /promo + envío inmediato vía Brevo (existente)
     if (url.pathname === "/api/lead" && request.method === "POST") {
       try {
-        const body = (await request.json()) as {
+	    const body = (await request.json()) as {
           nombre?: string;
           email?: string;
           whatsapp?: string;
@@ -924,10 +924,11 @@ export default {
       }
 
       try {
-        const body = (await request.json()) as {
+	    const body = (await request.json()) as {
           household_id?: string;
           full_name?: string;
           email?: string;
+          password?: string;
           whatsapp?: string;
           role?: "admin" | "caregiver" | "viewer";
         };
@@ -935,13 +936,21 @@ export default {
         const householdId = (body.household_id || "").trim();
         const fullName = (body.full_name || "").trim();
         const email = (body.email || "").trim().toLowerCase();
+        const password = (body.password || "").trim();
         const rawWhatsapp = (body.whatsapp || "").replace(/\s+/g, "").trim();
         const whatsapp = /^3\d{9}$/.test(rawWhatsapp) ? `+57${rawWhatsapp}` : rawWhatsapp;
         const role = body.role || "caregiver";
 
-        if (!householdId || !fullName || !email) {
+        if (!householdId || !fullName || !email || !password) {
           return Response.json(
-            { ok: false, error: "Hogar, nombre y correo son obligatorios." },
+            { ok: false, error: "Hogar, nombre, correo y contraseña son obligatorios." },
+            { status: 400 }
+          );
+        }
+
+        if (password.length < 6) {
+          return Response.json(
+            { ok: false, error: "La contraseña debe tener al menos 6 caracteres." },
             { status: 400 }
           );
         }
@@ -956,10 +965,10 @@ export default {
 
         const baseUrl = env.SUPABASE_URL.replace(/\/+$/, "");
         let targetUserId: string | null = null;
-        let invitedByEmail = false;
+        let createdNew = false;
 
-        // 1) Intentar invitar por correo (si no existe, lo crea y envía correo de invitación)
-        const inviteRes = await fetch(`${baseUrl}/auth/v1/invite`, {
+        // 1) Crear usuario directamente en Supabase Auth con correo confirmado y contraseña
+        const createRes = await fetch(`${baseUrl}/auth/v1/admin/users`, {
           method: "POST",
           headers: {
             apikey: env.SUPABASE_SERVICE_ROLE_KEY,
@@ -968,16 +977,18 @@ export default {
           },
           body: JSON.stringify({
             email,
-            data: { full_name: fullName, whatsapp },
+            password,
+            email_confirm: true,
+            user_metadata: { full_name: fullName, whatsapp },
           }),
         });
 
-        if (inviteRes.ok) {
-          const inviteData = (await inviteRes.json()) as { id?: string; user?: { id?: string } };
-          targetUserId = inviteData.id || inviteData.user?.id || null;
-          invitedByEmail = true;
+        if (createRes.ok) {
+          const createData = (await createRes.json()) as { id?: string; user?: { id?: string } };
+          targetUserId = createData.id || createData.user?.id || null;
+          createdNew = true;
         } else {
-          // 2) Si ya existe el usuario en Supabase Auth, buscar su UUID
+          // 2) Si ya existe el usuario, buscar su UUID
           const listRes = await fetch(`${baseUrl}/auth/v1/admin/users?page=1&per_page=1000`, {
             method: "GET",
             headers: {
@@ -1003,8 +1014,7 @@ export default {
             { status: 502 }
           );
         }
-
-        // 3) Vincular en household_members (UUID automático + rol)
+		// 3) Vincular en household_members (UUID automático + rol)
         const memberPayload: Record<string, unknown> = {
           household_id: householdId,
           user_id: targetUserId,
@@ -1036,9 +1046,10 @@ export default {
 
         return Response.json({
           ok: true,
-          invited: invitedByEmail,
+          invited: createdNew,
           user_id: targetUserId,
         });
+		
       } catch (err) {
         return Response.json(
           { ok: false, error: err instanceof Error ? err.message : "Error interno" },

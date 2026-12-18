@@ -54,6 +54,7 @@ export function App() {
   const [inviteMemberOpen, setInviteMemberOpen] = useState<boolean>(false);
   const [memberFullName, setMemberFullName] = useState<string>('');
   const [memberEmail, setMemberEmail] = useState<string>('');
+  const [memberPassword, setMemberPassword] = useState<string>('');
   const [memberWhatsapp, setMemberWhatsapp] = useState<string>('');
   const [memberRole, setMemberRole] = useState<HouseholdRole>('caregiver');
   const [memberSaving, setMemberSaving] = useState<boolean>(false);
@@ -82,14 +83,19 @@ export function App() {
          }
 
          const cleanName = memberFullName.trim();
-         const cleanEmail = memberEmail.trim().toLowerCase();
+		 const cleanEmail = memberEmail.trim().toLowerCase();
+         const cleanPassword = memberPassword.trim();
          const cleanWhatsapp = memberWhatsapp.trim();
 
-         if (!cleanName || !cleanEmail) {
-           setMemberError('Ingresa el nombre completo y el correo electrónico.');
-           return;
+         if (!cleanName || !cleanEmail || !cleanPassword) {
+           setMemberError('Ingresa nombre, correo y contraseña.');
+         return;
          }
 
+         if (cleanPassword.length < 6) {
+          setMemberError('La contraseña debe tener al menos 6 caracteres.');
+          return;
+         }
          setMemberSaving(true);
          try {
            const { data: sessionData } = await supabase.auth.getSession();
@@ -105,9 +111,10 @@ export function App() {
                Authorization: `Bearer ${accessToken}`,
              },
              body: JSON.stringify({
-               household_id: selectedHouseholdId,
+			   household_id: selectedHouseholdId,
                full_name: cleanName,
                email: cleanEmail,
+               password: cleanPassword,
                whatsapp: cleanWhatsapp,
                role: memberRole,
              }),
@@ -125,11 +132,12 @@ export function App() {
 
            setMemberFeedback(
              json.invited
-               ? `Invitación enviada a ${cleanEmail} y vinculado al hogar.`
-               : `${cleanName} fue vinculado al hogar correctamente.`
+               ? `${cleanName} fue creado y vinculado al hogar. Ya puede ingresar con su correo y contraseña.`
+               : `${cleanName} ya existía en Auth y fue vinculado al hogar.`
            );
-           setMemberFullName('');
+		   setMemberFullName('');
            setMemberEmail('');
+           setMemberPassword('');
            setMemberWhatsapp('');
            await refreshAll();
          } catch (err) {
@@ -370,6 +378,17 @@ export function App() {
                     value={memberEmail}
                     onChange={(e) => setMemberEmail(e.target.value)}
                     placeholder="familiar@correo.com"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">Contraseña</label>
+                  <input
+                    type="password"
+                    value={memberPassword}
+                    onChange={(e) => setMemberPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                   />
                 </div>
