@@ -19,10 +19,11 @@ npm run deploy       # build + wrangler deploy (production)
 
 ## Architecture Notes
 - **Single Worker entry**: `src/worker.ts` exports `{ fetch, scheduled }`
-- **SPA routing**: Worker serves `./dist` assets, falls back to `index.html` for client routes (see `wrangler.jsonc` assets config)
-- **Cron trigger**: Daily at 13:00 UTC (`0 13 * * *`) runs `runDailySubscriptionControl` for subscription lifecycle (trial → grace → active → past_due)
+- **SPA routing**: Worker serves `./dist` assets, falls back to `index.html` for client routes (see `wrangler.jsonc` assets config). Client uses hash-based React Router.
+- **Cron trigger**: Daily at 13:00 UTC (`0 13 * * *`) runs both `runDailySubscriptionControl` (subscription lifecycle: trial → grace → active → past_due) and `runAppointmentReminders48h` (48h appointment reminders with formula links)
 - **Auth**: Supabase Auth (email/password), sessions persisted in browser
 - **Roles**: `admin` | `caregiver` | `viewer` (controls UI permissions via `useHouseholdContext`)
+- **Vite plugin**: `@cloudflare/vite-plugin` enables Worker dev preview with asset binding
 
 ## Environment Variables
 Required in `.env` (client) and Worker secrets (server):
@@ -40,6 +41,8 @@ Worker secrets set via: `wrangler secret put <NAME>`
 - **Households** → members (roles) → patients (active/inactive)
 - **Patients** → pathologies, medications, appointments, care logs, clinical documents
 - **Subscriptions**: `household_subscriptions` table tracks plan, status, billing cycle, grace periods
+- **Payments**: `subscription_payments` table stores payment proofs (pending verification)
+- **Clinical docs**: `clinical_records_and_documents` table includes formulas (`category=formula_medica`) for appointment reminders
 - **Plans**: Familiar (2 patients, $20k COP), Cuidador (5 patients, $30k), Premium (unlimited, $50k)
 
 ## Worker API Endpoints
@@ -48,6 +51,8 @@ Worker secrets set via: `wrangler secret put <NAME>`
 | `/api/lead` | POST | Capture lead from promo page, create Brevo contact + send welcome email |
 | `/api/subscription` | GET | Query household subscription + active patient count + recommended plan |
 | `/api/subscription/report-payment` | POST | Record payment proof (pending verification) |
+
+Cron jobs (daily 13:00 UTC): `runDailySubscriptionControl` + `runAppointmentReminders48h`
 
 ## Testing / Verification
 No formal test suite. Verify manually:

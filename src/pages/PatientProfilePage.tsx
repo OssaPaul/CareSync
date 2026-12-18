@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { FieldHelp } from '../components/help/FieldHelp';
 import { PatientWithPathologies } from '../hooks/useHouseholdContext';
 import { supabase } from '../lib/supabase';
-import { EpsAffiliationType, PathologyStatus } from '../types/caresync';
+import { EpsAffiliationType, PathologyStatus, SubscriptionPlanCode } from '../types/caresync';
+import { SubscriptionSummary } from '../lib/subscription';
+import { SubscriptionPanel } from '../components/subscription/SubscriptionPanel';
 
 interface PatientProfilePageProps {
   userId: string | null;
@@ -13,6 +15,19 @@ interface PatientProfilePageProps {
   onRefreshPatients: () => Promise<void>;
   forceNewPatient?: boolean;
   onClearForceNewPatient?: () => void;
+  subscriptionSummary?: SubscriptionSummary | null;
+  subscriptionLoading?: boolean;
+  canAddPatient?: boolean;
+  isSubscriptionBlocked?: boolean;
+  onRefreshSubscription?: () => Promise<void>;
+  onReportPayment?: (payload: {
+    plan_code: SubscriptionPlanCode;
+    amount_cop: number;
+    payment_method?: string;
+    payment_reference?: string;
+    proof_url?: string;
+    notes?: string;
+  }) => Promise<unknown>;
 }
 
 export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
@@ -24,6 +39,12 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
   onRefreshPatients,
   forceNewPatient = false,
   onClearForceNewPatient,
+  subscriptionSummary = null,
+  subscriptionLoading = false,
+  canAddPatient = true,
+  isSubscriptionBlocked = false,
+  onRefreshSubscription,
+  onReportPayment,
 }) => {
   // Estado para crear un nuevo hogar si el usuario aún no tiene ninguno
   const [householdName, setHouseholdName] = useState('');
@@ -143,7 +164,16 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
 
   const handleSavePatient = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedHouseholdId || !canManageConfig) return;
+    if (!selectedHouseholdId || !canManageConfig || isSubscriptionBlocked) return;
+
+    const creatingNew = isNewPatientMode || !selectedPatient;
+    if (creatingNew && subscriptionSummary && !canAddPatient) {
+      setFeedback({
+        type: 'err',
+        text: `Alcanzaste el cupo de pacientes de tu plan actual. Plan sugerido: ${subscriptionSummary.recommendedPlan.plan_name}.`,
+      });
+      return;
+    }
 
     setSavingPatient(true);
     setFeedback(null);
@@ -316,11 +346,12 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
           {selectedPatient && canManageConfig && (
             <button
               type="button"
+              disabled={!isNewPatientMode && (!canAddPatient || isSubscriptionBlocked)}
               onClick={() => {
                 onClearForceNewPatient?.();
                 setIsNewPatientMode((prev) => !prev);
               }}
-              className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-slate-700"
+              className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isNewPatientMode ? 'Ver ficha actual' : '+ Nuevo paciente'}
             </button>
@@ -523,13 +554,23 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
         {canManageConfig && (
           <button
             type="submit"
-            disabled={savingPatient}
+            disabled={savingPatient || isSubscriptionBlocked}
             className="min-h-[44px] w-full rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
           >
             {savingPatient ? 'Guardando...' : 'Guardar paciente'}
           </button>
         )}
       </form>
+
+      {onReportPayment && (
+        <SubscriptionPanel
+          summary={subscriptionSummary}
+          loading={subscriptionLoading}
+          canManageConfig={canManageConfig}
+          onReportPayment={onReportPayment}
+          onRefresh={onRefreshSubscription ?? (async () => {})}
+        />
+      )}
 
       {/* Diagnósticos, patologías o eventos desencadenantes vinculados al paciente */}
       {selectedPatient && !isNewPatientMode && (

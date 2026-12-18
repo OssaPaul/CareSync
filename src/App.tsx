@@ -37,6 +37,12 @@ export function App() {
     selectedPatient,
     selectedPatientId,
     setSelectedPatientId,
+    subscriptionSummary,
+    subscriptionLoading,
+    canAddPatient,
+    isSubscriptionBlocked,
+    refreshSubscription,
+    reportPayment,
     refreshAll,
     refreshPatients,
   } = useHouseholdContext();
@@ -161,6 +167,8 @@ export function App() {
                 setActiveTab('today');
               }}
               canRecordCare={canRecordCare}
+              subscriptionSummary={subscriptionSummary}
+              isSubscriptionBlocked={isSubscriptionBlocked}
               onNavigateToTab={(tab) => setActiveTab(tab)}
             />
           )}
@@ -207,11 +215,17 @@ export function App() {
               userId={userId}
               selectedHouseholdId={selectedHouseholdId}
               selectedPatient={selectedPatient}
-              canManageConfig={true}
+              canManageConfig={canManageConfig}
               onRefreshAll={refreshAll}
               onRefreshPatients={refreshPatients}
               forceNewPatient={forceNewPatient || (hasHousehold && !hasPatients)}
               onClearForceNewPatient={() => setForceNewPatient(false)}
+              subscriptionSummary={subscriptionSummary}
+              subscriptionLoading={subscriptionLoading}
+              canAddPatient={canAddPatient}
+              isSubscriptionBlocked={isSubscriptionBlocked}
+              onRefreshSubscription={refreshSubscription}
+              onReportPayment={reportPayment}
             />
           )}
         </main>

@@ -3,10 +3,14 @@ import { supabase } from '../lib/supabase';
 
 export const LoginPage: React.FC = () => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [fullName, setFullName] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const normalizeWhatsapp = (raw: string) => raw.replace(/[^\d]/g, '');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,14 +25,31 @@ export const LoginPage: React.FC = () => {
         });
         if (error) throw new Error(error.message);
       } else {
+        const cleanName = fullName.trim();
+        const cleanWhatsapp = normalizeWhatsapp(whatsapp);
+
+        if (!cleanName) {
+          throw new Error('Ingresa tu nombre completo.');
+        }
+        if (cleanWhatsapp.length < 10) {
+          throw new Error('Ingresa un número de WhatsApp válido (incluyendo código de país).');
+        }
+
         const { error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
+          options: {
+            data: {
+              full_name: cleanName,
+              whatsapp: cleanWhatsapp,
+            },
+          },
         });
         if (error) throw new Error(error.message);
+
         setFeedback({
           type: 'ok',
-          text: 'Cuenta creada. Revisa tu correo si tienes confirmación activa o inicia sesión.',
+          text: 'Cuenta creada con tu WhatsApp. Revisa tu correo si tienes confirmación activa o inicia sesión.',
         });
       }
     } catch (err) {
@@ -74,6 +95,39 @@ export const LoginPage: React.FC = () => {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {mode === 'signup' && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-300">Nombre completo</label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="name"
+                  placeholder="Ej. María Gómez"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300">
+                  WhatsApp (con código de país)
+                </label>
+                <input
+                  type="tel"
+                  required
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="Ej. +57 300 123 4567"
+                  value={whatsapp}
+                  onChange={(e) => setWhatsapp(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+            </>
+          )}
+
           <div>
             <label className="block text-xs font-medium text-slate-300">Correo electrónico</label>
             <input

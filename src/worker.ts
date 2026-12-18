@@ -105,6 +105,56 @@ async function sbRequest(
   return fetch(url, { ...init, headers });
 }
 
+async function verifyHouseholdMembership(
+  env: Env & { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string },
+  request: Request,
+  householdId: string
+): Promise<{ ok: true; userId: string } | { ok: false; status: number; error: string }> {
+  const authHeader = request.headers.get("Authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+
+  if (!token) {
+    return { ok: false, status: 401, error: "Token de autenticación requerido." };
+  }
+
+  const baseUrl = env.SUPABASE_URL.replace(/\/+$/, "");
+  const userRes = await fetch(`${baseUrl}/auth/v1/user`, {
+    method: "GET",
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (!userRes.ok) {
+    return { ok: false, status: 401, error: "Sesión inválida o expirada." };
+  }
+
+  const userData = (await userRes.json()) as { id?: string };
+  if (!userData.id) {
+    return { ok: false, status: 401, error: "No se pudo identificar el usuario." };
+  }
+
+  const memberRes = await sbRequest(
+    env,
+    `household_members?household_id=eq.${encodeURIComponent(householdId)}` +
+      `&user_id=eq.${encodeURIComponent(userData.id)}` +
+      `&is_active=eq.true&select=user_id,role&limit=1`,
+    { method: "GET" }
+  );
+
+  if (!memberRes.ok) {
+    return { ok: false, status: 502, error: "Error verificando membresía del hogar." };
+  }
+
+  const members = (await memberRes.json()) as Array<{ user_id: string; role: string }>;
+  if (!members[0]) {
+    return { ok: false, status: 403, error: "No perteneces a este hogar." };
+  }
+
+  return { ok: true, userId: userData.id };
+}
+
 async function countActivePatients(
   env: Env & { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string },
   householdId: string
@@ -732,11 +782,19 @@ export default {
         );
       }
 
-      const householdId = (url.searchParams.get("household_id") || "").trim();
+     const householdId = (url.searchParams.get("household_id") || "").trim();
       if (!householdId) {
         return Response.json(
           { ok: false, error: "El parámetro household_id es obligatorio." },
           { status: 400 }
+        );
+      }
+
+      const membership = await verifyHouseholdMembership(env, request, householdId);
+      if (!membership.ok) {
+        return Response.json(
+          { ok: false, error: membership.error },
+          { status: membership.status }
         );
       }
 
@@ -798,6 +856,14 @@ export default {
           return Response.json(
             { ok: false, error: "household_id y monto válido son obligatorios." },
             { status: 400 }
+          );
+        }
+
+        const membership = await verifyHouseholdMembership(env, request, householdId);
+        if (!membership.ok) {
+          return Response.json(
+            { ok: false, error: membership.error },
+            { status: membership.status }
           );
         }
 

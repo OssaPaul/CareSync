@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import {
   Household,
@@ -6,7 +6,13 @@ import {
   HouseholdRole,
   Patient,
   PatientPathology,
+  SubscriptionPlanCode,
 } from '../types/caresync';
+import {
+  buildSubscriptionSummary,
+  SubscriptionApiResponse,
+  SubscriptionSummary,
+} from '../lib/subscription';
 
 export type { Household };
 
@@ -37,6 +43,12 @@ export function useHouseholdContext() {
   );
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [subscriptionSummary, setSubscriptionSummary] = useState<SubscriptionSummary | null>(null);
+  const [subscriptionLoading, setSubscriptionLoading] = useState<boolean>(false);
+
+  const selectedHouseholdRef = useRef<string | null>(selectedHouseholdId);
+  selectedHouseholdRef.current = selectedHouseholdId;
+  const initialAuthSyncDoneRef = useRef<boolean>(false);
 
   const setSelectedHouseholdId = useCallback((id: string | null) => {
     setSelectedHouseholdIdState(id);
@@ -102,6 +114,7 @@ export function useHouseholdContext() {
       }));
 
       setPatients(enriched);
+
       const currentStoredPatientId = localStorage.getItem(STORAGE_PATIENT_KEY);
       const validPrev =
         currentStoredPatientId && enriched.some((p) => p.id === currentStoredPatientId);
@@ -110,6 +123,34 @@ export function useHouseholdContext() {
     },
     [setSelectedPatientId]
   );
+
+  const loadSubscriptionForHousehold = useCallback(async (householdId: string) => {
+    setSubscriptionLoading(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+
+      const res = await fetch(
+        `/api/subscription?household_id=${encodeURIComponent(householdId)}`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        }
+      );
+
+      if (!res.ok) {
+        throw new Error('No se pudo consultar la suscripción del hogar');
+      }
+
+      const payload = (await res.json()) as SubscriptionApiResponse;
+      if (payload.ok) {
+        setSubscriptionSummary(buildSubscriptionSummary(payload));
+      }
+    } catch (err) {
+      console.warn('Error cargando suscripción:', err);
+    } finally {
+      setSubscriptionLoading(false);
+    }
+  }, []);
 
   const loadHouseholdsAndMemberships = useCallback(
     async (uid: string) => {
@@ -147,23 +188,70 @@ export function useHouseholdContext() {
       setHouseholds(extractedHouseholds);
       setMemberships(extractedMembers);
 
+      const currentStoredId = selectedHouseholdRef.current;
       const validStoredHousehold =
-        selectedHouseholdId &&
-        extractedHouseholds.some((h) => h.id === selectedHouseholdId);
+        currentStoredId && extractedHouseholds.some((h) => h.id === currentStoredId);
       const nextHouseholdId = validStoredHousehold
-        ? selectedHouseholdId
+        ? currentStoredId
         : extractedHouseholds[0]?.id ?? null;
 
       setSelectedHouseholdId(nextHouseholdId);
 
       if (nextHouseholdId) {
         await loadPatientsForHousehold(nextHouseholdId);
+        await loadSubscriptionForHousehold(nextHouseholdId);
       } else {
         setPatients([]);
         setSelectedPatientId(null);
+        setSubscriptionSummary(null);
       }
     },
-    [loadPatientsForHousehold, selectedHouseholdId, setSelectedHouseholdId, setSelectedPatientId]
+    [
+      loadPatientsForHousehold,
+      loadSubscriptionForHousehold,
+      setSelectedHouseholdId,
+      setSelectedPatientId,
+    ]
+  );
+
+  const reportPayment = useCallback(
+    async (params: {
+      plan_code: SubscriptionPlanCode;
+      amount_cop: number;
+      payment_method?: string;
+      payment_reference?: string;
+      proof_url?: string;
+      notes?: string;
+    }) => {
+      const householdId = selectedHouseholdRef.current;
+      if (!householdId) {
+        throw new Error('No hay un hogar seleccionado');
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+
+      const res = await fetch('/api/subscription/report-payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          household_id: householdId,
+          ...params,
+        }),
+      });
+
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'No se pudo reportar el pago');
+      }
+
+      await loadSubscriptionForHousehold(householdId);
+      return data;
+    },
+    [loadSubscriptionForHousehold]
   );
 
   const refreshAll = useCallback(async () => {
@@ -178,7 +266,8 @@ export function useHouseholdContext() {
         setHouseholds([]);
         setMemberships([]);
         setPatients([]);
-        setLoading(false);
+        setSelectedPatientId(null);
+        setSubscriptionSummary(null);
         return;
       }
 
@@ -188,51 +277,43 @@ export function useHouseholdContext() {
     } finally {
       setLoading(false);
     }
-  }, [loadHouseholdsAndMemberships]);
+  }, [loadHouseholdsAndMemberships, setSelectedPatientId]);
 
   useEffect(() => {
-    void refreshAll();
+    let active = true;
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-      if (
-        event === 'SIGNED_IN' ||
-        event === 'INITIAL_SESSION' ||
-        event === 'TOKEN_REFRESHED'
-      ) {
-        void (async () => {
-          await refreshAll();
-          const currentHhId = localStorage.getItem(STORAGE_HOUSEHOLD_KEY);
-          if (session?.user?.id && currentHhId) {
-            await loadPatientsForHousehold(currentHhId);
-          }
-        })();
+      if (!active) return;
+
+      if (event === 'INITIAL_SESSION') {
+        initialAuthSyncDoneRef.current = true;
+        void refreshAll();
+      } else if (event === 'SIGNED_IN') {
+        if (!session?.user?.id) return;
+        void refreshAll();
       } else if (event === 'SIGNED_OUT') {
         setUserId(null);
         setHouseholds([]);
         setMemberships([]);
         setPatients([]);
         setSelectedPatientId(null);
+        setSubscriptionSummary(null);
       }
     });
 
+    const fallbackTimer = window.setTimeout(() => {
+      if (active && !initialAuthSyncDoneRef.current) {
+        initialAuthSyncDoneRef.current = true;
+        void refreshAll();
+      }
+    }, 300);
+
     return () => {
+      active = false;
+      window.clearTimeout(fallbackTimer);
       authListener.subscription.unsubscribe();
     };
-  }, [refreshAll, loadPatientsForHousehold, setSelectedPatientId]);
-
-  useEffect(() => {
-    if (!selectedHouseholdId) {
-      setPatients([]);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    loadPatientsForHousehold(selectedHouseholdId)
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Error cargando pacientes');
-      })
-      .finally(() => setLoading(false));
-  }, [selectedHouseholdId, loadPatientsForHousehold]);
+  }, [refreshAll, setSelectedPatientId]);
 
   const activeHousehold = useMemo(
     () => households.find((h) => h.id === selectedHouseholdId) ?? null,
@@ -245,6 +326,9 @@ export function useHouseholdContext() {
   );
 
   const currentRole: HouseholdRole | null = activeMember?.role ?? null;
+  const isAdmin = currentRole === 'admin';
+  const isCaregiver = currentRole === 'caregiver';
+  const isViewer = currentRole === 'viewer';
 
   const selectedPatient = useMemo(
     () => patients.find((p) => p.id === selectedPatientId) ?? null,
@@ -260,12 +344,21 @@ export function useHouseholdContext() {
     selectedHouseholdId,
     setSelectedHouseholdId,
     currentRole,
-    canManageConfig: currentRole === 'admin',
-    canRecordCare: currentRole === 'admin' || currentRole === 'caregiver',
+    canManageConfig: isAdmin,
+    canManageMembers: isAdmin,
+    canRecordCare: isAdmin || isCaregiver,
+    isViewer,
     patients,
     selectedPatient,
     selectedPatientId,
     setSelectedPatientId,
+    subscriptionSummary,
+    subscriptionLoading,
+    canAddPatient: subscriptionSummary?.canAddPatient ?? false,
+    isSubscriptionBlocked: subscriptionSummary?.isBlocked ?? false,
+    refreshSubscription: () =>
+      selectedHouseholdId ? loadSubscriptionForHousehold(selectedHouseholdId) : Promise.resolve(),
+    reportPayment,
     refreshAll,
     refreshPatients: () =>
       selectedHouseholdId ? loadPatientsForHousehold(selectedHouseholdId) : Promise.resolve(),

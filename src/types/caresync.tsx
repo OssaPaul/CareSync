@@ -81,6 +81,8 @@ export interface HouseholdMember {
   full_name: string;
   role: HouseholdRole;
   is_active: boolean;
+  whatsapp?: string | null;
+  is_billable?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -232,4 +234,85 @@ export interface FieldHelpItem {
   details: string;
   example?: string;
   dateTip?: string;
+}
+
+export type SubscriptionPlanCode = 'familiar_20k' | 'cuidador_30k' | 'premium_50k';
+
+export type SubscriptionStatus =
+  | 'trialing'
+  | 'grace_period'
+  | 'active'
+  | 'past_due'
+  | 'canceled';
+
+export type SubscriptionPaymentStatus =
+  | 'pending_verification'
+  | 'approved'
+  | 'rejected';
+
+export interface SubscriptionPlanCatalogItem {
+  plan_code: SubscriptionPlanCode;
+  plan_name: string;
+  monthly_price_cop: number;
+  max_active_patients: number | null;
+}
+
+export interface HouseholdSubscription {
+  id: string;
+  household_id: string;
+  owner_user_id: string;
+  billing_email: string;
+  plan_code: SubscriptionPlanCode;
+  plan_name: string;
+  monthly_price_cop: number;
+  max_active_patients: number | null;
+  status: SubscriptionStatus;
+  trial_started_at: string;
+  trial_ends_at: string;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  grace_until: string | null;
+  last_notice_key: string | null;
+  last_notice_sent_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SubscriptionPayment {
+  id: string;
+  subscription_id: string;
+  household_id: string;
+  plan_code: SubscriptionPlanCode;
+  amount_cop: number;
+  payment_method: string;
+  payment_reference: string | null;
+  proof_url: string | null;
+  status: SubscriptionPaymentStatus;
+  period_days: number;
+  paid_at: string;
+  verified_at: string | null;
+  verified_by: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface SubscriptionApiResponse {
+  ok: boolean;
+  subscription: HouseholdSubscription | null;
+  active_patients: number;
+  recommended_plan: SubscriptionPlanCatalogItem;
+}
+
+export interface SubscriptionSummary {
+  subscription: HouseholdSubscription | null;
+  activePatients: number;
+  recommendedPlan: SubscriptionPlanCatalogItem;
+  daysRemaining: number | null;
+  graceDaysRemaining: number | null;
+  isOverQuota: boolean;
+  needsUpgrade: boolean;
+  isBlocked: boolean;
+  isReadOnly: boolean;
+  canAddPatient: boolean;
+  statusLabel: string;
 }
