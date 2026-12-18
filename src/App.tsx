@@ -51,6 +51,7 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [forceNewPatient, setForceNewPatient] = useState<boolean>(false);
+  const [currentUserName, setCurrentUserName] = useState<string>('');
   const [inviteMemberOpen, setInviteMemberOpen] = useState<boolean>(false);
   const [memberFullName, setMemberFullName] = useState<string>('');
   const [memberEmail, setMemberEmail] = useState<string>('');
@@ -67,6 +68,43 @@ export function App() {
       setForceNewPatient(false);
     }
   }, [userId]);
+
+  React.useEffect(() => {
+    if (!userId) {
+      setCurrentUserName('');
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadUserName = async () => {
+      if (selectedHouseholdId) {
+        const { data: member } = await supabase
+          .from('household_members')
+          .select('full_name')
+          .eq('household_id', selectedHouseholdId)
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (!cancelled && member?.full_name) {
+          setCurrentUserName(member.full_name);
+          return;
+        }
+      }
+
+      const { data: userData } = await supabase.auth.getUser();
+      const metaName = userData.user?.user_metadata?.full_name as string | undefined;
+      const fallback = metaName || userData.user?.email || '';
+      if (!cancelled) {
+        setCurrentUserName(fallback);
+      }
+    };
+
+    void loadUserName();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, selectedHouseholdId]);
   
   const handleSignOut = async () => {
     await supabase.auth.signOut();
@@ -186,10 +224,11 @@ export function App() {
               <span className="rounded-xl bg-sky-500 px-2.5 py-1 text-sm font-black text-slate-950">
                 CS
               </span>
-              <div>
+              <div className="min-w-0">
                 <h1 className="text-sm font-bold leading-tight text-white">CareSync</h1>
-                <p className="text-[11px] text-slate-400">
-                  {currentRole ? `Rol: ${currentRole}` : 'Cuidado familiar'}
+                <p className="truncate text-[11px] text-slate-300">
+                  {currentUserName ? `${currentUserName}` : 'Cuidado familiar'}
+                  {currentRole ? ` · ${currentRole}` : ''}
                 </p>
               </div>
             </div>
