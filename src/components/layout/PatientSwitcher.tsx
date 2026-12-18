@@ -10,6 +10,8 @@ interface PatientSwitcherProps {
   onSelectPatient: (id: string) => void;
   onAddPatientClick?: () => void;
   canManageConfig: boolean;
+  canManageMembers?: boolean;
+  onAddMemberClick?: () => void;
 }
 
 function calculateAge(birthDate: string): number {
@@ -32,6 +34,8 @@ export const PatientSwitcher: React.FC<PatientSwitcherProps> = ({
   onSelectPatient,
   onAddPatientClick,
   canManageConfig,
+  canManageMembers = false,
+  onAddMemberClick,
 }) => {
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 shadow-sm">
@@ -45,7 +49,7 @@ export const PatientSwitcher: React.FC<PatientSwitcherProps> = ({
             <select
               value={selectedHouseholdId ?? ''}
               onChange={(e) => onSelectHousehold(e.target.value)}
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-semibold text-white focus:border-sky-500 focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-semibold text-white focus:border-sky-500 focus:outline-none"
             >
               {households.map((h) => (
                 <option key={h.id} value={h.id}>
@@ -55,6 +59,16 @@ export const PatientSwitcher: React.FC<PatientSwitcherProps> = ({
             </select>
           ) : (
             <span className="text-xs font-semibold text-slate-400">Sin hogar asignado</span>
+          )}
+
+          {canManageMembers && onAddMemberClick && (
+            <button
+              type="button"
+              onClick={onAddMemberClick}
+              className="whitespace-nowrap rounded-xl border border-sky-500/50 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
+            >
+              + Miembro
+            </button>
           )}
         </div>
 

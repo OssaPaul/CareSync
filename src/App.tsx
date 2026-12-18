@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { FormEvent, useState } from 'react';
 import { PatientSwitcher } from './components/layout/PatientSwitcher';
 import { useHouseholdContext } from './hooks/useHouseholdContext';
+import { HouseholdRole } from './types/caresync';
 import { supabase } from './lib/supabase';
 import { AppointmentsPage } from './pages/AppointmentsPage';
 import { CareLogPage } from './pages/CareLogPage';
@@ -32,6 +33,7 @@ export function App() {
     setSelectedHouseholdId,
     currentRole,
     canManageConfig,
+    canManageMembers,
     canRecordCare,
     patients,
     selectedPatient,
@@ -49,6 +51,14 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [forceNewPatient, setForceNewPatient] = useState<boolean>(false);
+  const [inviteMemberOpen, setInviteMemberOpen] = useState<boolean>(false);
+  const [memberFullName, setMemberFullName] = useState<string>('');
+  const [memberUserId, setMemberUserId] = useState<string>('');
+  const [memberEmail, setMemberEmail] = useState<string>('');
+  const [memberRole, setMemberRole] = useState<HouseholdRole>('caregiver');
+  const [memberSaving, setMemberSaving] = useState<boolean>(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [memberFeedback, setMemberFeedback] = useState<string | null>(null);
   
   React.useEffect(() => {
     if (userId) {
@@ -59,6 +69,69 @@ export function App() {
   
   const handleSignOut = async () => {
     await supabase.auth.signOut();
+  };
+
+  const handleAddMemberSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setMemberError(null);
+    setMemberFeedback(null);
+
+    if (!selectedHouseholdId) {
+      setMemberError('No hay un hogar seleccionado.');
+      return;
+    }
+
+    const cleanUserId = memberUserId.trim();
+    const cleanName = memberFullName.trim();
+    const cleanEmail = memberEmail.trim();
+
+    if (!cleanName) {
+      setMemberError('Ingresa el nombre completo del miembro.');
+      return;
+    }
+
+    if (!cleanUserId) {
+      setMemberError(
+        'Ingresa el UUID del usuario (Auth) para registrar su membresía en el hogar.'
+      );
+      return;
+    }
+
+    setMemberSaving(true);
+    try {
+      const { error: upsertError } = await supabase
+        .from('household_members')
+        .upsert(
+          {
+            household_id: selectedHouseholdId,
+            user_id: cleanUserId,
+            full_name: cleanName,
+            role: memberRole,
+            is_active: true,
+          },
+          { onConflict: 'household_id,user_id' }
+        );
+
+      if (upsertError) {
+        throw new Error(upsertError.message);
+      }
+
+      setMemberFeedback(
+        cleanEmail
+          ? `Miembro registrado (${cleanEmail}). Si aún no tiene cuenta, compártele el acceso.`
+          : 'Miembro agregado al hogar correctamente.'
+      );
+      setMemberFullName('');
+      setMemberUserId('');
+      setMemberEmail('');
+      await refreshAll();
+    } catch (err) {
+      setMemberError(
+        err instanceof Error ? err.message : 'No se pudo agregar el miembro.'
+      );
+    } finally {
+      setMemberSaving(false);
+    }
   };
 
   if (loading && !userId) {
@@ -142,6 +215,12 @@ export function App() {
                 setActiveTab('today');
               }}
               canManageConfig={canManageConfig}
+              canManageMembers={canManageMembers}
+              onAddMemberClick={() => {
+                setMemberError(null);
+                setMemberFeedback(null);
+                setInviteMemberOpen(true);
+              }}
               onAddPatientClick={() => {
                 setForceNewPatient(true);
                 setActiveTab('patient');
@@ -251,6 +330,93 @@ export function App() {
           })}
         </nav>
       </div>
+
+      {inviteMemberOpen && canManageMembers && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-[390px] rounded-2xl border border-slate-800 bg-slate-900 p-5 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">Agregar miembro al hogar</h2>
+              <button
+                type="button"
+                onClick={() => setInviteMemberOpen(false)}
+                className="rounded-lg border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Cerrar
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleAddMemberSubmit(e)} className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">Nombre completo</label>
+                <input
+                  type="text"
+                  value={memberFullName}
+                  onChange={(e) => setMemberFullName(e.target.value)}
+                  placeholder="Ej. Laura Ossa"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">ID de usuario (UUID)</label>
+                <input
+                  type="text"
+                  value={memberUserId}
+                  onChange={(e) => setMemberUserId(e.target.value)}
+                  placeholder="UUID de Supabase Auth"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">
+                  Correo de referencia (opcional)
+                </label>
+                <input
+                  type="email"
+                  value={memberEmail}
+                  onChange={(e) => setMemberEmail(e.target.value)}
+                  placeholder="familiar@correo.com"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">Rol en el hogar</label>
+                <select
+                  value={memberRole}
+                  onChange={(e) => setMemberRole(e.target.value as HouseholdRole)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="caregiver">Cuidador (caregiver)</option>
+                  <option value="viewer">Solo lectura (viewer)</option>
+                  <option value="admin">Administrador (admin)</option>
+                </select>
+              </div>
+
+              {memberError && <p className="text-xs text-rose-300">{memberError}</p>}
+              {memberFeedback && <p className="text-xs text-emerald-300">{memberFeedback}</p>}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setInviteMemberOpen(false)}
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={memberSaving}
+                  className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                >
+                  {memberSaving ? 'Guardando...' : 'Guardar miembro'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
