@@ -7,6 +7,9 @@ export interface Env {
   BREVO_API_KEY: string;
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string; // ej. "mailto:noreply@artrsllc.com"
 }
 
 interface HouseholdSubscriptionRow {

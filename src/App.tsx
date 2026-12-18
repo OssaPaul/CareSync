@@ -11,6 +11,12 @@ import { MedicationsPage } from './pages/MedicationsPage';
 import { PatientProfilePage } from './pages/PatientProfilePage';
 import { TodayPage } from './pages/TodayPage';
 import { VaultPage } from './pages/VaultPage';
+import {
+  enableCareSyncPush,
+  disableCareSyncPush,
+  getPushDeviceStatus,
+  type PushDeviceStatus,
+} from "./pushClient";
 
 type ActiveTab = 'today' | 'medications' | 'appointments' | 'carelog' | 'vault' | 'patient';
 
@@ -61,7 +67,51 @@ export function App() {
   const [memberSaving, setMemberSaving] = useState<boolean>(false);
   const [memberError, setMemberError] = useState<string | null>(null);
   const [memberFeedback, setMemberFeedback] = useState<string | null>(null);
-  
+  // Nuevos const para activar pushClient
+  const [pushStatus, setPushStatus] = useState<PushDeviceStatus>("disabled");
+const [pushBusy, setPushBusy] = useState<boolean>(false);
+const [pushFeedback, setPushFeedback] = useState<string>("");
+
+const vapidPublicKey = (import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined) || "";
+
+React.useEffect(() => {
+  let active = true;
+  getPushDeviceStatus(selectedHouseholdId || null, userId || null).then((st) => {
+    if (active) setPushStatus(st);
+  });
+  return () => {
+    active = false;
+  };
+}, [selectedHouseholdId, userId]);
+
+const handleTogglePush = async () => {
+  if (!selectedHouseholdId || !userId || pushBusy) return;
+  setPushBusy(true);
+  setPushFeedback("");
+
+  try {
+    if (pushStatus === "enabled") {
+      const res = await disableCareSyncPush({
+        householdId: selectedHouseholdId,
+        userId,
+      });
+      setPushFeedback(res.message);
+      if (res.ok) setPushStatus("disabled");
+    } else {
+      const res = await enableCareSyncPush({
+        householdId: selectedHouseholdId,
+        userId,
+        vapidPublicKey,
+      });
+      setPushFeedback(res.message);
+      if (res.ok) setPushStatus("enabled");
+      else if (Notification.permission === "denied") setPushStatus("denied");
+    }
+  } finally {
+    setPushBusy(false);
+  }
+};
+
   React.useEffect(() => {
     if (userId) {
       setActiveTab('today');
@@ -232,16 +282,56 @@ export function App() {
                 </p>
               </div>
             </div>
+			
+            <div className="flex shrink-0 items-center gap-1.5">
+         {userId && selectedHouseholdId && (
+           <button
+             type="button"
+             onClick={() => void handleTogglePush()}
+             disabled={pushBusy || pushStatus === "unsupported" || pushStatus === "denied"}
+             title="Activar o desactivar avisos Web Push de CareSync en este celular"
+             className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+               pushStatus === "enabled"
+                 ? "border border-emerald-500/40 bg-emerald-600/20 text-emerald-300"
+                 : "bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50"
+             }`}
+           >
+             {pushBusy
+               ? "Guardando..."
+               : pushStatus === "enabled"
+                 ? "Avisos ON"
+                 : pushStatus === "denied"
+                   ? "Bloqueados"
+                   : pushStatus === "unsupported"
+                     ? "No soportado"
+                     : "Activar avisos"}
+           </button>
+         )}
 
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-white"
-            >
-              Salir
-            </button>
-          </div>
-        </header>
+         <button
+           type="button"
+           onClick={() => void handleSignOut()}
+           className="rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-white"
+         >
+           Salir
+         </button>
+       </div>
+     </div>
+
+     {pushFeedback && (
+       <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-[11px] text-slate-200">
+         <span>{pushFeedback}</span>
+         <button
+           type="button"
+           onClick={() => setPushFeedback("")}
+           className="text-slate-400 hover:text-white"
+         >
+           ✕
+         </button>
+       </div>
+     )}
+   </header>
+		
 
         {/* Contenido principal en columna vertical */}
         <main className="flex-1 space-y-4 px-3.5 py-4 pb-24">
