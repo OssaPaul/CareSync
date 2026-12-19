@@ -1,4 +1,4 @@
-import { supabase } from "./supabaseClient"; // ajusta la ruta si tu cliente está en otro archivo
+import { supabase } from "./lib/supabase"; // ajusta la ruta si tu cliente está en otro archivo
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -83,7 +83,7 @@ export async function enableCareSyncPush(params: {
     existing ||
     (await registration.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey) as BufferSource,
     }));
 
   const json = subscription.toJSON();
