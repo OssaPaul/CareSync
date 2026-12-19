@@ -84,6 +84,328 @@ const PLAN_CATALOG = {
 } as const;
 
 const GRACE_DAYS = 3;
+//Bloque nuevo para Web push
+export interface PushSubscriptionRow {
+  id: string;
+  household_id?: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  is_active?: boolean;
+}
+
+export interface PushPayload {
+  title: string;
+  body: string;
+  tag?: string;
+  url?: string;
+  medication_log_id?: string;
+  escalation_stage?: "T-15m" | "T+0" | "T+15m" | "T+30m";
+}
+
+interface MedicationLogPushRow {
+  id: string;
+  medication_id: string;
+  patient_id: string;
+  household_id: string;
+  scheduled_for: string;
+  status: string;
+  escalation_stage?: string | null;
+  last_push_sent_at?: string | null;
+}
+
+interface MedicationAlertRow {
+  id: string;
+  medication_name: string;
+  dosage: string | null;
+  route: string | null;
+  requires_alert_control: boolean | null;
+}
+
+function base64UrlToBytes(input: string): Uint8Array {
+  const normalized = input.trim().replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function concatBytes(...arrays: Uint8Array[]): Uint8Array {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+function encodeAscii(str: string): Uint8Array {
+  return new TextEncoder().encode(str);
+}
+
+async function importVapidPrivateKey(privateKeyB64Url: string, publicKeyB64Url: string): Promise<CryptoKey> {
+  const cleanPriv = privateKeyB64Url.trim();
+  if (cleanPriv.includes("BEGIN PRIVATE KEY")) {
+    const pemBody = cleanPriv
+      .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+      .replace(/-----END PRIVATE KEY-----/g, "")
+      .replace(/\s+/g, "");
+    const der = base64UrlToBytes(pemBody);
+    return crypto.subtle.importKey("pkcs8", der, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  }
+
+  const pubBytes = base64UrlToBytes(publicKeyB64Url);
+  const x = bytesToBase64Url(pubBytes.slice(1, 33));
+  const y = bytesToBase64Url(pubBytes.slice(33, 65));
+  const d = bytesToBase64Url(base64UrlToBytes(cleanPriv));
+
+  return crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x, y, d, ext: true },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+}
+
+async function buildVapidHeaders(env: Env, endpoint: string): Promise<Record<string, string>> {
+  const origin = new URL(endpoint).origin;
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+
+  const headerB64 = bytesToBase64Url(encodeAscii(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const payloadB64 = bytesToBase64Url(
+    encodeAscii(JSON.stringify({ aud: origin, exp, sub: env.VAPID_SUBJECT }))
+  );
+  const signingInput = `${headerB64}.${payloadB64}`;
+
+  const key = await importVapidPrivateKey(env.VAPID_PRIVATE_KEY!, env.VAPID_PUBLIC_KEY!);
+  const sigBuffer = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    encodeAscii(signingInput)
+  );
+  const jwt = `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+
+  return {
+    Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY!.trim()}`,
+  };
+}
+
+async function hkdf(
+  salt: Uint8Array,
+  ikm: Uint8Array,
+  info: Uint8Array,
+  length: number
+): Promise<Uint8Array> {
+  const ikmKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt, info },
+    ikmKey,
+    length * 8
+  );
+  return new Uint8Array(bits);
+}
+
+async function encryptWebPushPayload(sub: PushSubscriptionRow, payload: PushPayload): Promise<Uint8Array> {
+  const clientPubBytes = base64UrlToBytes(sub.p256dh);
+  const authSecret = base64UrlToBytes(sub.auth);
+  const plaintext = encodeAscii(JSON.stringify(payload));
+
+  const localKeyPair = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"]
+  );
+  const localPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", localKeyPair.publicKey));
+
+  await crypto.subtle.importKey(
+    "raw",
+    clientPubBytes,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    []
+  );
+  const sharedSecret = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: "ECDH", namedCurve: "P-256" }, localKeyPair.privateKey, 256)
+  );
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+
+  const authInfo = concatBytes(
+    encodeAscii("WebPush: info\0"),
+    clientPubBytes,
+    localPubRaw
+  );
+  const prk = await hkdf(authSecret, sharedSecret, authInfo, 32);
+
+  const cekInfo = encodeAscii("Content-Encoding: aes128gcm\0");
+  const nonceInfo = encodeAscii("Content-Encoding: nonce\0");
+  const cek = await hkdf(salt, prk, cekInfo, 16);
+  const nonce = await hkdf(salt, prk, nonceInfo, 12);
+
+  const paddedPlaintext = concatBytes(plaintext, new Uint8Array([2]));
+  const aesKey = await crypto.subtle.importKey("raw", cek, { name: "AES-GCM" }, false, ["encrypt"]);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, paddedPlaintext)
+  );
+
+  const rs = 4096;
+  const header = new Uint8Array(16 + 4 + 1 + localPubRaw.length);
+  header.set(salt, 0);
+  new DataView(header.buffer).setUint32(16, rs, false);
+  header[20] = localPubRaw.length;
+  header.set(localPubRaw, 21);
+
+  return concatBytes(header, ciphertext);
+}
+
+export async function sendWebPushBatch(
+  env: Env,
+  subs: PushSubscriptionRow[],
+  payload: PushPayload,
+  onDeadSubscription?: (id: string) => Promise<void>
+): Promise<{ sent: number; failed: number; removed: number }> {
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
+
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) {
+    return { sent: 0, failed: subs.length, removed: 0 };
+  }
+
+  for (const sub of subs) {
+    try {
+      const headers = await buildVapidHeaders(env, sub.endpoint);
+      const body = await encryptWebPushPayload(sub, payload);
+
+      const res = await fetch(sub.endpoint, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/octet-stream",
+          "Content-Encoding": "aes128gcm",
+          TTL: "900",
+          Urgency: "high",
+        },
+        body,
+      });
+
+      if (res.status === 201 || res.status === 200) {
+        sent++;
+      } else if (res.status === 404 || res.status === 410) {
+        removed++;
+        if (onDeadSubscription) await onDeadSubscription(sub.id);
+      } else {
+        failed++;
+      }
+    } catch {
+      failed++;
+    }
+  }
+
+  return { sent, failed, removed };
+}
+
+function resolveEscalationStage(diffMinutes: number): PushPayload["escalation_stage"] | null {
+  if (diffMinutes >= -16 && diffMinutes <= -14) return "T-15m";
+  if (diffMinutes >= -1 && diffMinutes <= 2) return "T+0";
+  if (diffMinutes >= 14 && diffMinutes <= 16) return "T+15m";
+  if (diffMinutes >= 29 && diffMinutes <= 32) return "T+30m";
+  return null;
+}
+
+export async function runMedicationPushReminders(env: Env): Promise<number> {
+  if (!hasSupabaseConfig(env) || !env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) {
+    return 0;
+  }
+
+  const now = new Date();
+  const windowStart = new Date(now.getTime() - 40 * 60 * 1000).toISOString();
+  const windowEnd = new Date(now.getTime() + 25 * 60 * 1000).toISOString();
+
+  const logsRes = await sbRequest(
+    env,
+    `medication_logs?status=eq.pending` +
+      `&scheduled_for=gte.${encodeURIComponent(windowStart)}` +
+      `&scheduled_for=lte.${encodeURIComponent(windowEnd)}` +
+      `&select=id,medication_id,patient_id,household_id,scheduled_for,status,escalation_stage,last_push_sent_at&limit=100`,
+    { method: "GET" }
+  );
+  if (!logsRes.ok) return 0;
+
+  const logs = (await logsRes.json()) as MedicationLogPushRow[];
+  let totalSent = 0;
+
+  for (const log of logs) {
+    const diffMinutes = (now.getTime() - new Date(log.scheduled_for).getTime()) / 60000;
+    const stage = resolveEscalationStage(diffMinutes);
+    if (!stage || log.escalation_stage === stage) continue;
+
+    const medRes = await sbRequest(
+      env,
+      `medications?id=eq.${encodeURIComponent(log.medication_id)}&select=id,medication_name,dosage,route,requires_alert_control&limit=1`,
+      { method: "GET" }
+    );
+    if (!medRes.ok) continue;
+    const meds = (await medRes.json()) as MedicationAlertRow[];
+    const med = meds[0];
+    if (!med || med.requires_alert_control !== true) continue;
+
+    const subsRes = await sbRequest(
+      env,
+      `push_subscriptions?household_id=eq.${encodeURIComponent(log.household_id)}&is_active=eq.true&select=id,household_id,endpoint,p256dh,auth,is_active`,
+      { method: "GET" }
+    );
+    if (!subsRes.ok) continue;
+    const subs = (await subsRes.json()) as PushSubscriptionRow[];
+    if (subs.length === 0) continue;
+
+    const localTime = new Date(log.scheduled_for).toLocaleTimeString("es-CO", {
+      timeZone: "America/Bogota",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const payload: PushPayload = {
+      title: `CareSync · ${stage} · ${med.medication_name}`,
+      body: `${localTime}${med.dosage ? ` · Dosis: ${med.dosage}` : ""}${med.route ? ` · Vía: ${med.route}` : ""}`,
+      tag: `med-log-${log.id}`,
+      url: "/",
+      medication_log_id: log.id,
+      escalation_stage: stage,
+    };
+
+    const result = await sendWebPushBatch(env, subs, payload, async (deadId) => {
+      await sbRequest(env, `push_subscriptions?id=eq.${encodeURIComponent(deadId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: false, updated_at: now.toISOString() }),
+      });
+    });
+
+    if (result.sent > 0) {
+      totalSent += result.sent;
+      await sbRequest(env, `medication_logs?id=eq.${encodeURIComponent(log.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          escalation_stage: stage,
+          last_push_sent_at: now.toISOString(),
+        }),
+      });
+    }
+  }
+
+  return totalSent;
+}
+//Termina Bloque nuevo para Web push
 
 function hasSupabaseConfig(env: Env): env is Env & {
   SUPABASE_URL: string;
@@ -1069,6 +1391,7 @@ export default {
       Promise.all([
         runDailySubscriptionControl(env),
         runAppointmentReminders48h(env),
+        runMedicationPushReminders(env),
       ])
     );
   },
