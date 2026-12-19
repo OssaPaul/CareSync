@@ -84,6 +84,8 @@ const PLAN_CATALOG = {
 } as const;
 
 const GRACE_DAYS = 3;
+
+//Bloque nuevo para Web push
 //Bloque nuevo para Web push
 export interface PushSubscriptionRow {
   id: string;
@@ -107,11 +109,9 @@ interface MedicationLogPushRow {
   id: string;
   medication_id: string;
   patient_id: string;
-  household_id: string;
   scheduled_for: string;
   status: string;
-  escalation_stage?: string | null;
-  last_push_sent_at?: string | null;
+  escalation_status?: string | null;
 }
 
 interface MedicationAlertRow {
@@ -122,11 +122,25 @@ interface MedicationAlertRow {
   requires_alert_control: boolean | null;
 }
 
-function base64UrlToBytes(input: string): Uint8Array {
+type Bytes = Uint8Array<ArrayBuffer>;
+
+function toBufBytes(input: ArrayBufferView | ArrayBuffer): Bytes {
+  if (input instanceof ArrayBuffer) {
+    const out = new Uint8Array(new ArrayBuffer(input.byteLength));
+    out.set(new Uint8Array(input));
+    return out;
+  }
+  const view = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const out = new Uint8Array(new ArrayBuffer(view.byteLength));
+  out.set(view);
+  return out;
+}
+
+function base64UrlToBytes(input: string): Bytes {
   const normalized = input.trim().replace(/-/g, "+").replace(/_/g, "/");
   const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
   const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
@@ -137,9 +151,9 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function concatBytes(...arrays: Uint8Array[]): Uint8Array {
+function concatBytes(...arrays: Uint8Array[]): Bytes {
   const total = arrays.reduce((acc, a) => acc + a.length, 0);
-  const out = new Uint8Array(total);
+  const out = new Uint8Array(new ArrayBuffer(total));
   let offset = 0;
   for (const a of arrays) {
     out.set(a, offset);
@@ -148,8 +162,9 @@ function concatBytes(...arrays: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function encodeAscii(str: string): Uint8Array {
-  return new TextEncoder().encode(str);
+function encodeAscii(str: string): Bytes {
+  const bytes = new TextEncoder().encode(str);
+  return toBufBytes(bytes);
 }
 
 async function importVapidPrivateKey(privateKeyB64Url: string, publicKeyB64Url: string): Promise<CryptoKey> {
@@ -193,7 +208,7 @@ async function buildVapidHeaders(env: Env, endpoint: string): Promise<Record<str
     key,
     encodeAscii(signingInput)
   );
-  const jwt = `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+  const jwt = `${signingInput}.${bytesToBase64Url(toBufBytes(sigBuffer))}`;
 
   return {
     Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY!.trim()}`,
@@ -201,21 +216,21 @@ async function buildVapidHeaders(env: Env, endpoint: string): Promise<Record<str
 }
 
 async function hkdf(
-  salt: Uint8Array,
-  ikm: Uint8Array,
-  info: Uint8Array,
+  salt: Bytes,
+  ikm: Bytes,
+  info: Bytes,
   length: number
-): Promise<Uint8Array> {
+): Promise<Bytes> {
   const ikmKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
     { name: "HKDF", hash: "SHA-256", salt, info },
     ikmKey,
     length * 8
   );
-  return new Uint8Array(bits);
+  return toBufBytes(bits);
 }
 
-async function encryptWebPushPayload(sub: PushSubscriptionRow, payload: PushPayload): Promise<Uint8Array> {
+async function encryptWebPushPayload(sub: PushSubscriptionRow, payload: PushPayload): Promise<Bytes> {
   const clientPubBytes = base64UrlToBytes(sub.p256dh);
   const authSecret = base64UrlToBytes(sub.auth);
   const plaintext = encodeAscii(JSON.stringify(payload));
@@ -225,26 +240,26 @@ async function encryptWebPushPayload(sub: PushSubscriptionRow, payload: PushPayl
     true,
     ["deriveBits"]
   );
-  const localPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", localKeyPair.publicKey));
+  const localPubRaw = toBufBytes(await crypto.subtle.exportKey("raw", localKeyPair.publicKey));
 
-  await crypto.subtle.importKey(
+  const clientPubKey = await crypto.subtle.importKey(
     "raw",
     clientPubBytes,
     { name: "ECDH", namedCurve: "P-256" },
     false,
     []
   );
-  const sharedSecret = new Uint8Array(
-    await crypto.subtle.deriveBits({ name: "ECDH", namedCurve: "P-256" }, localKeyPair.privateKey, 256)
+  const sharedSecret = toBufBytes(
+    await crypto.subtle.deriveBits(
+      { name: "ECDH", namedCurve: "P-256", public: clientPubKey } as EcdhKeyDeriveParams,
+      localKeyPair.privateKey,
+      256
+    )
   );
 
-  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const salt = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(16)));
 
-  const authInfo = concatBytes(
-    encodeAscii("WebPush: info\0"),
-    clientPubBytes,
-    localPubRaw
-  );
+  const authInfo = concatBytes(encodeAscii("WebPush: info\0"), clientPubBytes, localPubRaw);
   const prk = await hkdf(authSecret, sharedSecret, authInfo, 32);
 
   const cekInfo = encodeAscii("Content-Encoding: aes128gcm\0");
@@ -254,12 +269,12 @@ async function encryptWebPushPayload(sub: PushSubscriptionRow, payload: PushPayl
 
   const paddedPlaintext = concatBytes(plaintext, new Uint8Array([2]));
   const aesKey = await crypto.subtle.importKey("raw", cek, { name: "AES-GCM" }, false, ["encrypt"]);
-  const ciphertext = new Uint8Array(
+  const ciphertext = toBufBytes(
     await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, paddedPlaintext)
   );
 
   const rs = 4096;
-  const header = new Uint8Array(16 + 4 + 1 + localPubRaw.length);
+  const header = new Uint8Array(new ArrayBuffer(16 + 4 + 1 + localPubRaw.length));
   header.set(salt, 0);
   new DataView(header.buffer).setUint32(16, rs, false);
   header[20] = localPubRaw.length;
@@ -285,7 +300,7 @@ export async function sendWebPushBatch(
   for (const sub of subs) {
     try {
       const headers = await buildVapidHeaders(env, sub.endpoint);
-      const body = await encryptWebPushPayload(sub, payload);
+      const encrypted = await encryptWebPushPayload(sub, payload);
 
       const res = await fetch(sub.endpoint, {
         method: "POST",
@@ -296,7 +311,7 @@ export async function sendWebPushBatch(
           TTL: "900",
           Urgency: "high",
         },
-        body,
+        body: encrypted.buffer,
       });
 
       if (res.status === 201 || res.status === 200) {
@@ -337,7 +352,7 @@ export async function runMedicationPushReminders(env: Env): Promise<number> {
     `medication_logs?status=eq.pending` +
       `&scheduled_for=gte.${encodeURIComponent(windowStart)}` +
       `&scheduled_for=lte.${encodeURIComponent(windowEnd)}` +
-      `&select=id,medication_id,patient_id,household_id,scheduled_for,status,escalation_stage,last_push_sent_at&limit=100`,
+      `&select=id,medication_id,patient_id,scheduled_for,status,escalation_status&limit=100`,
     { method: "GET" }
   );
   if (!logsRes.ok) return 0;
@@ -348,7 +363,17 @@ export async function runMedicationPushReminders(env: Env): Promise<number> {
   for (const log of logs) {
     const diffMinutes = (now.getTime() - new Date(log.scheduled_for).getTime()) / 60000;
     const stage = resolveEscalationStage(diffMinutes);
-    if (!stage || log.escalation_stage === stage) continue;
+    if (!stage || log.escalation_status === stage) continue;
+
+    const patRes = await sbRequest(
+      env,
+      `patients?id=eq.${encodeURIComponent(log.patient_id)}&select=household_id&limit=1`,
+      { method: "GET" }
+    );
+    if (!patRes.ok) continue;
+    const pats = (await patRes.json()) as Array<{ household_id: string }>;
+    const householdId = pats[0]?.household_id;
+    if (!householdId) continue;
 
     const medRes = await sbRequest(
       env,
@@ -362,7 +387,7 @@ export async function runMedicationPushReminders(env: Env): Promise<number> {
 
     const subsRes = await sbRequest(
       env,
-      `push_subscriptions?household_id=eq.${encodeURIComponent(log.household_id)}&is_active=eq.true&select=id,household_id,endpoint,p256dh,auth,is_active`,
+      `push_subscriptions?household_id=eq.${encodeURIComponent(householdId)}&is_active=eq.true&select=id,household_id,endpoint,p256dh,auth,is_active`,
       { method: "GET" }
     );
     if (!subsRes.ok) continue;
@@ -396,8 +421,7 @@ export async function runMedicationPushReminders(env: Env): Promise<number> {
       await sbRequest(env, `medication_logs?id=eq.${encodeURIComponent(log.id)}`, {
         method: "PATCH",
         body: JSON.stringify({
-          escalation_stage: stage,
-          last_push_sent_at: now.toISOString(),
+          escalation_status: stage,
         }),
       });
     }
@@ -1002,7 +1026,7 @@ export default {
     // 1. Captura de lead /promo + envío inmediato vía Brevo (existente)
     if (url.pathname === "/api/lead" && request.method === "POST") {
       try {
-	    const body = (await request.json()) as {
+        const body = (await request.json()) as {
           nombre?: string;
           email?: string;
           whatsapp?: string;
@@ -1107,7 +1131,7 @@ export default {
         );
       }
 
-     const householdId = (url.searchParams.get("household_id") || "").trim();
+      const householdId = (url.searchParams.get("household_id") || "").trim();
       if (!householdId) {
         return Response.json(
           { ok: false, error: "El parámetro household_id es obligatorio." },
@@ -1249,7 +1273,7 @@ export default {
       }
 
       try {
-	    const body = (await request.json()) as {
+        const body = (await request.json()) as {
           household_id?: string;
           full_name?: string;
           email?: string;
@@ -1339,7 +1363,8 @@ export default {
             { status: 502 }
           );
         }
-		// 3) Vincular en household_members (UUID automático + rol)
+
+        // 3) Vincular en household_members (UUID automático + rol)
         const memberPayload: Record<string, unknown> = {
           household_id: householdId,
           user_id: targetUserId,
@@ -1374,7 +1399,6 @@ export default {
           invited: createdNew,
           user_id: targetUserId,
         });
-		
       } catch (err) {
         return Response.json(
           { ok: false, error: err instanceof Error ? err.message : "Error interno" },
