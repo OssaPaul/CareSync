@@ -151,6 +151,7 @@ export interface Medication {
   expiration_date: string | null; // YYYY-MM-DD
   requires_authorization: boolean;
   authorization_status: MedicationAuthorizationStatus;
+  requires_alert_control: boolean;
   renewal_alert_date: string | null; // YYYY-MM-DD
   is_active: boolean;
   created_at: string;

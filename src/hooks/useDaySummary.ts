@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import {
   AppointmentAndAuthorization,
@@ -45,6 +45,45 @@ function addDaysDateString(days: number): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+function buildTodayDoseRows(medsList: Medication[], todayDate: string) {
+  const now = new Date();
+  const rows: Array<{
+    medication_id: string;
+    patient_id: string;
+    scheduled_for: string;
+    status: 'pending';
+  }> = [];
+
+  for (const med of medsList) {
+    if (!med.is_active) continue;
+    if (med.start_date && todayDate < med.start_date) continue;
+    if (med.end_date && todayDate > med.end_date) continue;
+    if (!med.schedule_times || med.schedule_times.length === 0) continue;
+
+    for (const hhmm of med.schedule_times) {
+      if (!/^\d{2}:\d{2}$/.test(hhmm)) continue;
+      const [hh, mm] = hhmm.split(':').map(Number);
+      const scheduled = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        hh || 0,
+        mm || 0,
+        0,
+        0
+      );
+      rows.push({
+        medication_id: med.id,
+        patient_id: med.patient_id,
+        scheduled_for: scheduled.toISOString(),
+        status: 'pending',
+      });
+    }
+  }
+
+  return rows;
+}
+
 export function useDaySummary(patientId: string | null, householdId: string | null) {
   const [medications, setMedications] = useState<Medication[]>([]);
   const [todayLogs, setTodayLogs] = useState<EnrichedMedicationLog[]>([]);
@@ -55,6 +94,7 @@ export function useDaySummary(patientId: string | null, householdId: string | nu
   const [alerts, setAlerts] = useState<DayAlert[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const autoSeededKeyRef = useRef<string | null>(null);
 
   const loadDayData = useCallback(async () => {
     if (!patientId || !householdId) {
@@ -115,7 +155,37 @@ export function useDaySummary(patientId: string | null, householdId: string | nu
       if (careRes.error) throw new Error(careRes.error.message);
 
       const medsList = (medsRes.data ?? []) as Medication[];
-      const logsList = (logsRes.data ?? []) as MedicationLog[];
+      let logsList = (logsRes.data ?? []) as MedicationLog[];
+
+      const seedKey = `${patientId}:${todayDate}`;
+      if (autoSeededKeyRef.current !== seedKey && medsList.length > 0) {
+        autoSeededKeyRef.current = seedKey;
+        const candidateRows = buildTodayDoseRows(medsList, todayDate);
+        const existingKeys = new Set(
+          logsList.map((l) => `${l.medication_id}|${l.scheduled_for}`)
+        );
+        const missingRows = candidateRows.filter(
+          (r) => !existingKeys.has(`${r.medication_id}|${r.scheduled_for}`)
+        );
+
+        if (missingRows.length > 0) {
+          const { error: insErr } = await supabase
+            .from('medication_logs')
+            .insert(missingRows);
+          if (!insErr) {
+            const refreshedLogs = await supabase
+              .from('medication_logs')
+              .select('*')
+              .eq('patient_id', patientId)
+              .gte('scheduled_for', startIso)
+              .lte('scheduled_for', endIso)
+              .order('scheduled_for', { ascending: true });
+            if (!refreshedLogs.error && refreshedLogs.data) {
+              logsList = refreshedLogs.data as MedicationLog[];
+            }
+          }
+        }
+      }
       const apptsList = (apptsRes.data ?? []) as AppointmentAndAuthorization[];
       const careList = (careRes.data ?? []) as CareShiftAndLog[];
 

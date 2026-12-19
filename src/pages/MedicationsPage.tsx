@@ -55,8 +55,15 @@ export const MedicationsPage: React.FC<MedicationsPageProps> = ({
       ...payload,
       patient_id: selectedPatient.id,
       pathology_id: payload.pathology_id || null,
+      requires_alert_control: payload.requires_alert_control ?? true,
     });
-    if (error) throw new Error(error.message);
+	if (error) throw new Error(error.message);
+    await handleGenerateTodayDoses({
+      ...(payload as Medication),
+      id: '',
+      created_at: '',
+      updated_at: '',
+    }).catch(() => undefined);
     await refreshDay();
   };
 

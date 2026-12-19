@@ -61,6 +61,7 @@ export const KardexList: React.FC<KardexListProps> = ({
   const [lowStockThreshold, setLowStockThreshold] = useState<string>('6');
   const [expirationDate, setExpirationDate] = useState('');
   const [requiresAuth, setRequiresAuth] = useState(false);
+  const [requiresAlertControl, setRequiresAlertControl] = useState(true);
   const [authStatus, setAuthStatus] = useState<MedicationAuthorizationStatus>('no_requiere');
   const [renewalAlertDate, setRenewalAlertDate] = useState('');
   const [saving, setSaving] = useState(false);
@@ -82,6 +83,7 @@ export const KardexList: React.FC<KardexListProps> = ({
     setLowStockThreshold('6');
     setExpirationDate('');
     setRequiresAuth(false);
+    setRequiresAlertControl(true);
     setAuthStatus('no_requiere');
     setRenewalAlertDate('');
     setFeedback(null);
@@ -122,6 +124,7 @@ export const KardexList: React.FC<KardexListProps> = ({
         expiration_date: expirationDate || null,
         requires_authorization: requiresAuth,
         authorization_status: requiresAuth ? authStatus : 'no_requiere',
+        requires_alert_control: requiresAlertControl,
         renewal_alert_date: renewalAlertDate || null,
         is_active: true,
       });
@@ -353,6 +356,19 @@ export const KardexList: React.FC<KardexListProps> = ({
             </label>
           </div>
 
+          <div className="flex items-center gap-2 pt-5">
+            <input
+              id="med-req-alert"
+              type="checkbox"
+              checked={requiresAlertControl}
+              onChange={(e) => setRequiresAlertControl(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-800"
+            />
+            <label htmlFor="med-req-alert" className="text-xs font-medium text-slate-200">
+              Activar alertas de control / escalamiento (Push)
+            </label>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-200">Estado autorización</label>
             <select
@@ -440,6 +456,9 @@ export const KardexList: React.FC<KardexListProps> = ({
                         <span className="text-amber-300">
                           Autorización: {med.authorization_status}
                         </span>
+                      )}
+                      {med.requires_alert_control && (
+                        <span className="text-sky-300">Alertas Push: ON</span>
                       )}
                     </div>
                   </div>
