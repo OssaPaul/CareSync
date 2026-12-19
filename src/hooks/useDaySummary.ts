@@ -95,6 +95,8 @@ export function useDaySummary(patientId: string | null, householdId: string | nu
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const autoSeededKeyRef = useRef<string | null>(null);
+  //const seedingInFlightRef = useRef>>(new Map());
+  const seedingInFlightRef = useRef(new Map<string, Promise<void>>());
 
   const loadDayData = useCallback(async () => {
     if (!patientId || !householdId) {
@@ -156,34 +158,63 @@ export function useDaySummary(patientId: string | null, householdId: string | nu
 
       const medsList = (medsRes.data ?? []) as Medication[];
       let logsList = (logsRes.data ?? []) as MedicationLog[];
-
+	  //**INICIO
       const seedKey = `${patientId}:${todayDate}`;
       if (autoSeededKeyRef.current !== seedKey && medsList.length > 0) {
-        autoSeededKeyRef.current = seedKey;
-        const candidateRows = buildTodayDoseRows(medsList, todayDate);
-        const existingKeys = new Set(
-          logsList.map((l) => `${l.medication_id}|${l.scheduled_for}`)
-        );
-        const missingRows = candidateRows.filter(
-          (r) => !existingKeys.has(`${r.medication_id}|${r.scheduled_for}`)
-        );
+        let activeSeed = seedingInFlightRef.current.get(seedKey);
 
-        if (missingRows.length > 0) {
-          const { error: insErr } = await supabase
-            .from('medication_logs')
-            .insert(missingRows);
-          if (!insErr) {
-            const refreshedLogs = await supabase
+        if (!activeSeed) {
+          activeSeed = (async () => {
+            const { data: latestLogs, error: latestErr } = await supabase
               .from('medication_logs')
               .select('*')
               .eq('patient_id', patientId)
               .gte('scheduled_for', startIso)
-              .lte('scheduled_for', endIso)
-              .order('scheduled_for', { ascending: true });
-            if (!refreshedLogs.error && refreshedLogs.data) {
-              logsList = refreshedLogs.data as MedicationLog[];
+              .lte('scheduled_for', endIso);
+
+            if (latestErr) return;
+
+            const currentLogs = (latestLogs ?? []) as MedicationLog[];
+            const candidateRows = buildTodayDoseRows(medsList, todayDate);
+            const existingKeys = new Set(
+              currentLogs.map(
+                (l) => `${l.medication_id}|${new Date(l.scheduled_for).getTime()}`
+              )
+            );
+
+            const missingRows = candidateRows.filter(
+              (r) =>
+                !existingKeys.has(
+                  `${r.medication_id}|${new Date(r.scheduled_for).getTime()}`
+                )
+            );
+
+            if (missingRows.length > 0) {
+              const { error: insErr } = await supabase
+                .from('medication_logs')
+                .insert(missingRows);
+              if (insErr) return;
             }
-          }
+
+            autoSeededKeyRef.current = seedKey;
+          })().finally(() => {
+            seedingInFlightRef.current.delete(seedKey);
+          });
+
+          seedingInFlightRef.current.set(seedKey, activeSeed);
+        }
+
+        await activeSeed;
+
+        const refreshedLogs = await supabase
+          .from('medication_logs')
+          .select('*')
+          .eq('patient_id', patientId)
+          .gte('scheduled_for', startIso)
+          .lte('scheduled_for', endIso)
+          .order('scheduled_for', { ascending: true });
+        if (!refreshedLogs.error && refreshedLogs.data) {
+          logsList = refreshedLogs.data as MedicationLog[];
         }
       }
       const apptsList = (apptsRes.data ?? []) as AppointmentAndAuthorization[];
