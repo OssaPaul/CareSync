@@ -101,9 +101,11 @@ export interface PushPayload {
   body: string;
   tag?: string;
   url?: string;
+  patient_name?: string;
   medication_log_id?: string;
   escalation_stage?: "T-15m" | "T+0" | "T+15m" | "T+30m";
 }
+
 
 interface MedicationLogPushRow {
   id: string;
@@ -116,6 +118,7 @@ interface MedicationLogPushRow {
 
 interface MedicationAlertRow {
   id: string;
+  pathology_id: string | null;
   medication_name: string;
   dosage: string | null;
   route: string | null;
@@ -364,26 +367,40 @@ export async function runMedicationPushReminders(env: Env): Promise<number> {
     const diffMinutes = (now.getTime() - new Date(log.scheduled_for).getTime()) / 60000;
     const stage = resolveEscalationStage(diffMinutes);
     if (!stage || log.escalation_status === stage) continue;
-
+	//**INICIO
     const patRes = await sbRequest(
       env,
-      `patients?id=eq.${encodeURIComponent(log.patient_id)}&select=household_id&limit=1`,
+      `patients?id=eq.${encodeURIComponent(log.patient_id)}&select=household_id,full_name&limit=1`,
       { method: "GET" }
     );
     if (!patRes.ok) continue;
-    const pats = (await patRes.json()) as Array<{ household_id: string }>;
+    const pats = (await patRes.json()) as Array<{ household_id: string; full_name?: string | null }>;
     const householdId = pats[0]?.household_id;
+    const patientName = pats[0]?.full_name?.trim() || "Paciente";
     if (!householdId) continue;
 
     const medRes = await sbRequest(
       env,
-      `medications?id=eq.${encodeURIComponent(log.medication_id)}&select=id,medication_name,dosage,route,requires_alert_control&limit=1`,
+      `medications?id=eq.${encodeURIComponent(log.medication_id)}&select=id,pathology_id,medication_name,dosage,route,requires_alert_control&limit=1`,
       { method: "GET" }
     );
     if (!medRes.ok) continue;
     const meds = (await medRes.json()) as MedicationAlertRow[];
     const med = meds[0];
     if (!med || med.requires_alert_control !== true) continue;
+
+    let pathologyName: string | null = null;
+    if (med.pathology_id) {
+      const pathRes = await sbRequest(
+        env,
+        `patient_pathologies?id=eq.${encodeURIComponent(med.pathology_id)}&select=name&limit=1`,
+        { method: "GET" }
+      );
+      if (pathRes.ok) {
+        const pathRows = (await pathRes.json()) as Array<{ name?: string | null }>;
+        pathologyName = pathRows[0]?.name?.trim() || null;
+      }
+    }
 
     const subsRes = await sbRequest(
       env,
@@ -400,15 +417,19 @@ export async function runMedicationPushReminders(env: Env): Promise<number> {
       minute: "2-digit",
     });
 
+    const doseLabel = med.dosage ? `Dosis: ${med.dosage}` : "Dosis: no especificada";
+    const pathologyLabel = pathologyName ? `Patología: ${pathologyName}` : "Patología: general";
+
     const payload: PushPayload = {
-      title: `CareSync · ${stage} · ${med.medication_name}`,
-      body: `${localTime}${med.dosage ? ` · Dosis: ${med.dosage}` : ""}${med.route ? ` · Vía: ${med.route}` : ""}`,
+      title: `CareSync · ${stage}`,
+      body: `${patientName} · ${doseLabel} · ${localTime} · ${med.medication_name} · ${pathologyLabel}`,
       tag: `med-log-${log.id}`,
       url: "/",
+      patient_name: patientName,
       medication_log_id: log.id,
       escalation_stage: stage,
     };
-
+	//**FIN
     const result = await sendWebPushBatch(env, subs, payload, async (deadId) => {
       await sbRequest(env, `push_subscriptions?id=eq.${encodeURIComponent(deadId)}`, {
         method: "PATCH",
